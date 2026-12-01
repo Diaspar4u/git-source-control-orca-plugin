@@ -122,7 +122,8 @@
       li:hover .acts, li:focus-within .acts, .group:hover .acts, .group:focus-within .acts { display: flex; }
       li.file { display: flex; align-items: center; gap: 4px; padding: 0 2px 0 10px; border-radius: 4px; min-height: 22px; }
       li.file:hover { background: var(--soft); }
-      li.file .fname { flex: 1; min-width: 0; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      li.file.sel { background: color-mix(in srgb, var(--accent) 28%, transparent); }
+      li.file .fname { flex: 1; min-width: 0; cursor: pointer; user-select: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       li.file .dir { color: var(--muted); font-size: 11.5px; margin-left: 5px; }
       li.file .st { width: 14px; text-align: center; font: 600 11px var(--mono); flex-shrink: 0; }
       .st.M, .st.T { color: var(--modified); } .st.A, .st.U { color: var(--added); } .st.D { color: var(--danger); } .st.R, .st.C { color: var(--accent); } .st\! { color: var(--danger); }
@@ -272,6 +273,11 @@
       const busyRepos = new Set()
       const history = new Set()     // repos showing commit history
       const logs = new Map()        // repo -> commits
+      // ⌘/Ctrl+click and Shift+click select several files in one group; row actions then apply to all.
+      let selection = { group: '', paths: new Set(), anchor: null }
+      const openCommits = new Set() // `${repo}|${hash}` expanded in the history list
+      const commitInfo = new Map()  // `${repo}|${hash}` -> { message, author, date, files } (commits don't change)
+      const commitDiffs = new Map() // `${repo}|${hash}|${path}` -> diff text
       const loadingLogs = new Set()
       let data = null
       let lastJson = ''
@@ -295,6 +301,7 @@
       // Returns the error message, or null when git succeeded.
       async function run(repo, action, extra, quiet) {
         $('error').hidden = true
+        selection = { group: '', paths: new Set(), anchor: null }
         busyRepos.add(repo.path)
         render()
         let error = null
@@ -844,34 +851,63 @@
         }
         const head = el('div', { className: 'group' }, el('span', { className: 'grow', textContent: title }), acts, el('span', { className: 'badge', textContent: String(files.length) }))
         const list = el('ul')
+        const group = `${repo.path}|${kind}`
+        const picked = (f) => (selection.group === group && selection.paths.has(f.path) && selection.paths.size > 1
+          ? files.filter((x) => selection.paths.has(x.path))
+          : [f])
+        const select = (f, e) => {
+          if (selection.group !== group) selection = { group, paths: new Set(), anchor: null }
+          if (e.shiftKey && selection.anchor) {
+            const a = files.findIndex((x) => x.path === selection.anchor)
+            const b = files.findIndex((x) => x.path === f.path)
+            if (a >= 0) for (const x of files.slice(Math.min(a, b), Math.max(a, b) + 1)) selection.paths.add(x.path)
+          } else {
+            selection.paths.has(f.path) ? selection.paths.delete(f.path) : selection.paths.add(f.path)
+            selection.anchor = f.path
+          }
+          render()
+        }
         for (const f of files) {
           const slash = f.path.lastIndexOf('/')
-          const name = el('span', { className: 'fname', title: `${f.orig ? `${f.orig} → ` : ''}${f.path} • click for diff`, tabIndex: 0 },
+          const name = el('span', { className: 'fname', title: `${f.orig ? `${f.orig} → ` : ''}${f.path} • click for diff, ⌘/Ctrl or Shift+click to select`, tabIndex: 0 },
             f.path.slice(slash + 1), slash > 0 ? el('span', { className: 'dir', textContent: f.path.slice(0, slash) }) : null)
           const slot = el('div')
           const key = `${repo.path}|${staged}|${f.path}`
           if (diffs.has(key)) slot.append(diffView(diffs.get(key).text, repo, f, staged))
-          name.addEventListener('click', () => toggleDiff(repo, f, staged, slot))
+          name.addEventListener('click', (e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey) return select(f, e)
+            if (selection.paths.size) { selection = { group: '', paths: new Set(), anchor: null }; render() }
+            toggleDiff(repo, f, staged, slot)
+          })
           name.addEventListener('keydown', (e) => { if (e.key === 'Enter') toggleDiff(repo, f, staged, slot) })
           const fa = el('span', { className: 'acts' })
           if (f.status !== 'D') fa.append(ib('file', 'Open File', () => openFile(repo, f)))
           if (f.untracked) fa.append(ib('ignore', 'Add to .gitignore…', () => ignoreFile(repo, f)))
-          if (staged) fa.append(ib('minus', 'Unstage Changes', () => run(repo, 'unstage', { paths: [f.path] })))
+          const many = picked(f).length > 1 ? ` (${picked(f).length} files)` : ''
+          if (staged) fa.append(ib('minus', `Unstage Changes${many}`, () => run(repo, 'unstage', { paths: picked(f).map((x) => x.path) })))
           else {
             if (kind === 'conflicts') {
               fa.append(
-                ib('current', `Accept Current (${sides.ours})`, accept([f.path], 'ours')),
-                ib('incoming', `Accept Incoming (${sides.theirs})`, accept([f.path], 'theirs')))
+                ib('current', `Accept Current (${sides.ours})${many}`, () => accept(picked(f).map((x) => x.path), 'ours', picked(f).length > 1)()),
+                ib('incoming', `Accept Incoming (${sides.theirs})${many}`, () => accept(picked(f).map((x) => x.path), 'theirs', picked(f).length > 1)()))
             } else {
-              fa.append(ib('discard', 'Discard Changes', async () => {
-                const what = f.untracked ? `Delete the untracked file "${f.path}"?` : `Discard your changes in "${f.path}"?`
-                if (await confirm(`${what} This can't be undone.`, f.untracked ? 'Delete File' : 'Discard')) run(repo, 'discard', f.untracked ? { untracked: [f.path] } : { paths: [f.path] })
+              fa.append(ib('discard', `Discard Changes${many}`, async () => {
+                const all = picked(f)
+                const untracked = all.filter((x) => x.untracked).map((x) => x.path)
+                const paths = all.filter((x) => !x.untracked).map((x) => x.path)
+                const what = all.length > 1
+                  ? `Discard changes in ${all.length} files${untracked.length ? `, deleting ${untracked.length} untracked` : ''}?`
+                  : f.untracked ? `Delete the untracked file "${f.path}"?` : `Discard your changes in "${f.path}"?`
+                if (await confirm(`${what} This can't be undone.`, all.length === 1 && f.untracked ? 'Delete File' : 'Discard')) {
+                  run(repo, 'discard', { ...(paths.length ? { paths } : {}), ...(untracked.length ? { untracked } : {}) })
+                }
               }))
             }
-            fa.append(ib('plus', kind === 'conflicts' ? 'Stage (mark resolved)' : 'Stage Changes', () => run(repo, 'stage', { paths: [f.path] })))
+            fa.append(ib('plus', `${kind === 'conflicts' ? 'Stage (mark resolved)' : 'Stage Changes'}${many}`, () => run(repo, 'stage', { paths: picked(f).map((x) => x.path) })))
           }
           const stLabel = { M: 'Modified', A: 'Added', D: 'Deleted', R: 'Renamed', C: 'Copied', U: 'Untracked', T: 'Type changed', '!': 'Conflict' }[f.status] || f.status
-          list.append(el('li', { className: `file${f.status === 'D' ? ' del' : ''}` }, name, fa, el('span', { className: `st ${f.status}`, textContent: f.status, title: stLabel })), slot)
+          const sel = selection.group === group && selection.paths.has(f.path)
+          list.append(el('li', { className: `file${f.status === 'D' ? ' del' : ''}${sel ? ' sel' : ''}` }, name, fa, el('span', { className: `st ${f.status}`, textContent: f.status, title: stLabel })), slot)
         }
         return el('div', {}, head, list)
       }
@@ -1152,6 +1188,9 @@
       }
 
       $('filter').addEventListener('input', render)
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && selection.paths.size && !menuEl && !document.querySelector('.qp')) { selection = { group: '', paths: new Set(), anchor: null }; render() }
+      })
       render()
       // Agents change files in the background: re-check every few seconds while visible.
       setInterval(() => { if (!document.hidden && !busyRepos.size && !menuEl && !document.querySelector('.qp')) refresh(false) }, 5000)
