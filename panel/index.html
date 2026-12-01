@@ -288,6 +288,8 @@
       let lastJson = ''
       let cloning = false
       let onlyChanged = false       // filter: hide clean repositories
+      const agents = new Map()      // agents in the focused workspace: terminal id or pane -> state
+      const workingAgents = () => [...agents.values()].filter((s) => s === 'working').length
 
       function showError(message) {
         const close = ib('close', 'Dismiss', () => { $('error').hidden = true })
@@ -329,6 +331,7 @@
           showError('Write a commit message first.')
           return focusMessage(repo)
         }
+        if (workingAgents() && !(await confirm(`${workingAgents() === 1 ? 'An agent is' : `${workingAgents()} agents are`} still working in this workspace and may change more files. Commit now anyway?`, 'Commit Anyway'))) return
         let all = mode === 'all'
         if (mode === 'auto' && !amend && !repo.staged.length) {
           if (!repo.changes.length) return showError('There are no changes to commit.')
@@ -1191,7 +1194,8 @@
         else {
           const changed = data.repos.reduce((n, r) => n + (r.error ? 0 : r.staged.length + r.changes.length + r.conflicts.length), 0)
           where.replaceChildren(el('b', { textContent: ws.name }), ` · ${data.repos.length} ${data.repos.length === 1 ? 'repository' : 'repositories'}${data.truncated ? ' (first 50)' : ''}` +
-            `${changed ? ` · ${changed} change${changed === 1 ? '' : 's'}` : ''}${cloning ? ' · cloning…' : ''}`)
+            `${changed ? ` · ${changed} change${changed === 1 ? '' : 's'}` : ''}${cloning ? ' · cloning…' : ''}` +
+            `${workingAgents() ? ` · ${workingAgents()} agent${workingAgents() === 1 ? '' : 's'} working` : ''}`)
         }
         const local = ws && !ws.remote
         $('topTools').replaceChildren(
@@ -1279,7 +1283,30 @@
         if (key === lastWs) return
         lastWs = key
         started = true
+        loadAgents()
         refresh(true)
+      })
+
+      // Agents in the focused workspace (agent:read): count the working ones, re-check Git as soon as
+      // one stops (it has usually just written files), and warn before committing under a busy agent.
+      async function loadAgents() {
+        try {
+          const list = (await window.orca.host.call('agents.list', {})).agents
+          agents.clear()
+          list.forEach((a, i) => agents.set(a.terminalId || `#${i}`, a.state))
+        } catch {
+          agents.clear() // older Orca or no access: just no agent info
+        }
+        render()
+      }
+      window.orca.on('agent.status.changed', (e) => {
+        const ws = data && data.workspace
+        if (!ws || !e.workspaceListId || e.workspaceListId !== ws.id) return
+        const key = e.terminalId || e.paneKey
+        const was = agents.get(key)
+        agents.set(key, e.state)
+        render()
+        if (was === 'working' && e.state !== 'working') refresh(false)
       })
       setTimeout(() => { if (!started) { started = true; refresh(true) } }, 1500)
     </script>

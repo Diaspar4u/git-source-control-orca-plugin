@@ -60,6 +60,9 @@
       "kind": "workspace:write"
     },
     {
+      "kind": "agent:read"
+    },
+    {
       "kind": "settings:own"
     }
   ]
