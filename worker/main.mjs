@@ -234,7 +234,9 @@ export default function activate(orca) {
     }
   }
 
-  orca.panels.handle('scm.status', async () => {
+  // `skip`: repositories the panel already has and doesn't need fresh (collapsed ones between full
+  // checks); they come back as { path, stale: true } so big folders don't run git everywhere each poll.
+  orca.panels.handle('scm.status', async ({ skip } = {}) => {
     const workspace = await focusedWorkspace().catch(() => null)
     if (!workspace?.path || workspace.remote) {
       knownRepos = new Set()
@@ -246,7 +248,8 @@ export default function activate(orca) {
     root = await realpath(workspace.path).catch(() => workspace.path)
     const found = await findRepos(root, depth)
     knownRepos = new Set(found)
-    const repos = await Promise.all(found.map(repoStatus))
+    const skipped = new Set(Array.isArray(skip) ? skip : [])
+    const repos = await Promise.all(found.map((r) => (skipped.has(r) ? { path: r, stale: true } : repoStatus(r))))
     return { workspace, root, repos, truncated: found.length >= MAX_REPOS }
   })
 
@@ -324,6 +327,20 @@ export default function activate(orca) {
       // Tracked files go back to the index; untracked files are deleted. The panel confirms first.
       if (checkPaths(repo, paths).length) await run(['restore', '--worktree', '--', ...paths])
       if (checkPaths(repo, untracked).length) await run(['clean', '-f', '-q', '--', ...untracked])
+    },
+    // Settle merge conflicts by taking one whole side ('ours' = current, 'theirs' = incoming), then stage.
+    // When that side deleted the file, the file is removed.
+    resolve: async ({ paths, side }, run, repo) => {
+      if (side !== 'ours' && side !== 'theirs') throw fail('invalid_params', 'Pick ours or theirs.')
+      for (const p of checkPaths(repo, paths)) {
+        try {
+          await run(['checkout', `--${side}`, '--', p])
+          await run(['add', '--', p])
+        } catch (e) {
+          if (!/does not have (our|their) version/.test(e.message)) throw e
+          await run(['rm', '-q', '--', p])
+        }
+      }
     },
     discardAll: async (p, run, repo) => {
       if ((await git(repo, ['diff', '--quiet'])).code === 1) await run(['restore', '--worktree', '--', '.'])

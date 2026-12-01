@@ -206,3 +206,59 @@ test('finds nested repos and runs actions end to end', async () => {
   await assert.rejects(handlers['scm.run']({ repo: api, action: 'stage', paths: ['../web/x'] }), /Bad file path/)
   await assert.rejects(handlers['scm.run']({ repo: api, action: 'rm' }), /Unknown action/)
 })
+
+test('resolves conflicts by side and skips collapsed repos', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'scm-')))
+  const repo = path.join(root, 'r')
+  await mkdir(repo)
+  for (const args of [['init', '-q', '-b', 'main'], ['config', 'user.email', 't@example.com'], ['config', 'user.name', 'T']]) await git(repo, args)
+  const handlers = {}
+  activate({
+    log() {},
+    panels: { handle: (name, fn) => { handlers[name] = fn }, post() {} },
+    host: {
+      async call(method) {
+        if (method === 'workspace.readContext') return { workspaceId: 'w', displayName: 'r', branch: '' }
+        if (method === 'workspace.list') return { workspaces: [{ id: 'w', kind: 'folder', name: 'r', path: root, branch: null, hostId: null }] }
+        if (method === 'settings.get') return { settings: {} }
+      }
+    }
+  })
+  const status = async () => (await handlers['scm.status']()).repos[0]
+  const run = (action, extra) => handlers['scm.run']({ repo, action, ...extra })
+  const read = (f) => import('node:fs/promises').then((fs) => fs.readFile(path.join(repo, f), 'utf8'))
+
+  await writeFile(path.join(repo, 'a.txt'), 'base\n')
+  await writeFile(path.join(repo, 'gone.txt'), 'base\n')
+  await status()
+  await run('commit', { message: 'base', all: true })
+  await run('createBranch', { branch: 'other' })
+  await writeFile(path.join(repo, 'a.txt'), 'other\n')
+  await git(repo, ['rm', '-q', 'gone.txt'])
+  await run('commit', { message: 'other', all: true })
+  await run('switch', { branch: 'main' })
+  await writeFile(path.join(repo, 'a.txt'), 'main\n')
+  await writeFile(path.join(repo, 'gone.txt'), 'main\n')
+  await run('commit', { message: 'main', all: true })
+
+  await assert.rejects(run('merge', { branch: 'other' }))
+  assert.deepEqual((await status()).conflicts.map((f) => f.path).sort(), ['a.txt', 'gone.txt'])
+  await assert.rejects(run('resolve', { paths: ['a.txt'], side: 'mine' }), /ours or theirs/)
+  await run('resolve', { paths: ['a.txt', 'gone.txt'], side: 'theirs' })
+  let st = await status()
+  assert.equal(st.conflicts.length, 0)
+  assert.equal(await read('a.txt'), 'other\n')
+  assert.deepEqual(st.staged.map((f) => [f.path, f.status]).sort(), [['a.txt', 'M'], ['gone.txt', 'D']]) // theirs deleted it
+  await run('mergeAbort')
+
+  await assert.rejects(run('merge', { branch: 'other' }))
+  await run('resolve', { paths: ['a.txt', 'gone.txt'], side: 'ours' })
+  st = await status()
+  assert.equal(st.conflicts.length, 0)
+  assert.equal(await read('a.txt'), 'main\n')
+  assert.equal(await read('gone.txt'), 'main\n')
+  await run('commit', { message: 'merged' })
+
+  const skipped = (await handlers['scm.status']({ skip: [repo] })).repos[0]
+  assert.deepEqual(skipped, { path: repo, stale: true })
+})

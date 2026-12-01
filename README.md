@@ -12,7 +12,10 @@ Refresh and a `⋯` menu, then the commit message box and the Staged Changes / C
 - **Commit box:** ⌘/Ctrl+Enter commits. With nothing staged it offers to commit everything. The
   dropdown has *Commit (Amend)*, *Commit & Push* and *Commit & Sync*.
 - **Files:** click a file to see its diff; hover for Stage, Unstage and Discard. The group headers
-  have Stage All, Unstage All and Discard All. Merge conflicts get their own group.
+  have Stage All, Unstage All and Discard All. Merge conflicts get their own group, where each file
+  (or the whole group) can be settled with *Accept Current* or *Accept Incoming*, which takes that
+  side's whole file and stages it.
+- **Change counts:** each repository row shows how many files changed, and the top line shows the total.
 - **Merge and rebase:** a banner while either is stopped, with *Abort*, and *Continue* for a rebase.
 - **`⋯` menu**, grouped like VS Code:
   - Pull, Push, Clone, Checkout to…, Fetch, Add Co-authors…
@@ -26,7 +29,9 @@ Refresh and a `⋯` menu, then the commit message box and the Staged Changes / C
   - Show Commit History (last 50 commits), Show Git Output (every command the plugin ran)
 - **Top bar:** Clone Repository… (into the opened folder), Collapse All, Refresh.
 
-The panel re-checks every 5 seconds while it is visible, so changes made by agents show up on their own.
+The panel re-checks expanded repositories every 5 seconds while it is visible, so changes made by
+agents show up on their own. Collapsed repositories are re-checked every 30 seconds, and right away
+when you expand them, so a folder with many large repositories stays light.
 
 ## Settings
 

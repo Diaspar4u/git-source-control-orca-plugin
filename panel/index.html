@@ -215,6 +215,8 @@
         publish: '<path d="M12 13v8"/><path d="M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2"/><path d="m8 17 4-4 4 4"/>',
         plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
         minus: '<path d="M5 12h14"/>',
+        current: '<circle cx="12" cy="12" r="3"/><path d="M3 12h6"/><path d="M15 12h6"/>',
+        incoming: '<path d="M17 7 7 17"/><path d="M17 17H7V7"/>',
         discard: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
         clone: '<path d="M12 15V3"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
         collapse: '<path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/>',
@@ -745,8 +747,23 @@
         if (!files.length) return null
         const staged = kind === 'staged'
         const acts = el('span', { className: 'acts' })
+        // In a rebase git's "ours" is the branch being rebased onto and "theirs" is your commit.
+        const sides = repo.state === 'rebase'
+          ? { ours: 'the branch you are rebasing onto', theirs: 'your commit being replayed' }
+          : { ours: `your branch${repo.branch ? ` (${repo.branch})` : ''}`, theirs: 'the branch being merged in' }
+        const accept = (paths, side, all) => async () => {
+          const which = side === 'ours' ? `Current (${sides.ours})` : `Incoming (${sides.theirs})`
+          const what = all ? `all ${paths.length} conflicted files` : `"${paths[0]}"`
+          if (await confirm(`Resolve ${what} by taking the whole ${which} version? Your edits to the conflict markers are replaced.`, side === 'ours' ? 'Accept Current' : 'Accept Incoming')) {
+            run(repo, 'resolve', { paths, side })
+          }
+        }
         if (kind === 'conflicts') {
-          acts.append(ib('plus', 'Stage All Merge Changes (mark resolved)', () => run(repo, 'stage', { paths: files.map((f) => f.path) })))
+          const all = files.map((f) => f.path)
+          acts.append(
+            ib('current', `Accept All Current (${sides.ours})`, accept(all, 'ours', true)),
+            ib('incoming', `Accept All Incoming (${sides.theirs})`, accept(all, 'theirs', true)),
+            ib('plus', 'Stage All Merge Changes (mark resolved)', () => run(repo, 'stage', { paths: all })))
         } else if (staged) {
           acts.append(ib('minus', 'Unstage All Changes', () => run(repo, 'unstage')))
         } else {
@@ -769,7 +786,11 @@
           const fa = el('span', { className: 'acts' })
           if (staged) fa.append(ib('minus', 'Unstage Changes', () => run(repo, 'unstage', { paths: [f.path] })))
           else {
-            if (kind !== 'conflicts') {
+            if (kind === 'conflicts') {
+              fa.append(
+                ib('current', `Accept Current (${sides.ours})`, accept([f.path], 'ours')),
+                ib('incoming', `Accept Incoming (${sides.theirs})`, accept([f.path], 'theirs')))
+            } else {
               fa.append(ib('discard', 'Discard Changes', async () => {
                 const what = f.untracked ? `Delete the untracked file "${f.path}"?` : `Discard your changes in "${f.path}"?`
                 if (await confirm(`${what} This can't be undone.`, f.untracked ? 'Delete File' : 'Discard')) run(repo, 'discard', f.untracked ? { untracked: [f.path] } : { paths: [f.path] })
@@ -821,7 +842,10 @@
         const busy = busyRepos.has(repo.path)
         const details = el('details', { className: 'repo', open: !closed.has(repo.path) })
         details.dataset.repo = repo.path
-        details.addEventListener('toggle', () => { details.open ? closed.delete(repo.path) : closed.add(repo.path) })
+        details.addEventListener('toggle', () => {
+          if (!details.open) return closed.add(repo.path)
+          if (closed.delete(repo.path)) refresh(true) // it may be up to 30s old while collapsed
+        })
         const name = el('span', { className: 'rname', textContent: rel(repo.path), title: repo.path })
         if (repo.error) {
           details.append(el('summary', { className: 'rhead' }, icon('chevron', 'chev'), icon('repo'), name),
@@ -848,7 +872,7 @@
         const total = repo.staged.length + repo.changes.length + repo.conflicts.length
         details.append(el('summary', { className: 'rhead' },
           icon('chevron', 'chev'), icon('repo'), name, branchBtn, el('span', { className: 'grow' }),
-          total && closed.has(repo.path) ? el('span', { className: 'badge', textContent: String(total) }) : null, tools))
+          total ? el('span', { className: 'badge', title: `${total} changed file${total === 1 ? '' : 's'}`, textContent: String(total) }) : null, tools))
 
         const body = el('div', { className: 'body' })
         details.append(body)
@@ -897,7 +921,11 @@
         if (!data) where.textContent = 'Loading…'
         else if (!ws) where.textContent = 'No workspace is focused. Open a folder or repository in Orca.'
         else if (ws.remote) where.textContent = `${ws.name} is on a remote host; this panel only works on this computer.`
-        else where.replaceChildren(el('b', { textContent: ws.name }), ` · ${data.repos.length} ${data.repos.length === 1 ? 'repository' : 'repositories'}${data.truncated ? ' (first 50)' : ''}${cloning ? ' · cloning…' : ''}`)
+        else {
+          const changed = data.repos.reduce((n, r) => n + (r.error ? 0 : r.staged.length + r.changes.length + r.conflicts.length), 0)
+          where.replaceChildren(el('b', { textContent: ws.name }), ` · ${data.repos.length} ${data.repos.length === 1 ? 'repository' : 'repositories'}${data.truncated ? ' (first 50)' : ''}` +
+            `${changed ? ` · ${changed} change${changed === 1 ? '' : 's'}` : ''}${cloning ? ' · cloning…' : ''}`)
+        }
         const local = ws && !ws.remote
         $('topTools').replaceChildren(
           local ? ib('clone', 'Clone Repository…', clone, null, cloning ? 'spin' : '') : '',
@@ -924,11 +952,16 @@
       }
 
       let loading = false
+      let ticks = 0
+      // Polls only re-check the expanded repositories; collapsed ones every 6th poll (~30s).
       async function refresh(force) {
         if (loading) return
         loading = true
         try {
-          const next = await plugin.request('scm.status', {}, { timeoutMs: 60000 })
+          const prev = new Map(((data && data.repos) || []).map((r) => [r.path, r]))
+          const skip = force || ++ticks % 6 === 0 ? [] : [...closed].filter((p) => prev.has(p))
+          const next = await plugin.request('scm.status', { skip }, { timeoutMs: 60000 })
+          next.repos = next.repos.map((r) => (r.stale ? prev.get(r.path) : r)).filter(Boolean)
           const json = JSON.stringify(next)
           if (!force && json === lastJson) return
           if (json !== lastJson) { diffs.clear(); logs.clear() }
