@@ -918,11 +918,11 @@
         for (const h of hunks) {
           const hunk = h.join('\n') + '\n'
           const acts = canAct ? el('span', { className: 'hacts' }) : null
-          if (staged) acts && acts.append(ib('minus', 'Unstage Hunk', () => run(repo, 'hunk', { path: f.path, hunk, staged: true })))
+          if (staged) acts && acts.append(ib('minus', 'Unstage Section', () => run(repo, 'hunk', { path: f.path, hunk, staged: true })))
           else if (acts) {
             acts.append(
-              ib('discard', 'Discard Hunk', async () => await confirm(`Discard this change in "${f.path}"? This can't be undone.`, 'Discard') && run(repo, 'hunk', { path: f.path, hunk, discard: true })),
-              ib('plus', 'Stage Hunk', () => run(repo, 'hunk', { path: f.path, hunk })))
+              ib('discard', 'Discard Section', async () => await confirm(`Discard this section in "${f.path}"? This can't be undone.`, 'Discard') && run(repo, 'hunk', { path: f.path, hunk, discard: true })),
+              ib('plus', 'Stage Section', () => run(repo, 'hunk', { path: f.path, hunk })))
           }
           pre.append(el('span', { className: 'hunk' }, acts, h[0] + '\n'))
           h.slice(1).forEach(line)

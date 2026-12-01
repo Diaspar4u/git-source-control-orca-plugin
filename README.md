@@ -2,8 +2,8 @@
 
 Andrey's fork of [rekanara/git-source-control-orca-plugin](https://github.com/rekanara/git-source-control-orca-plugin),
 based on upstream commit `8354a93f49e7914b0e8a6534f2a616fce5a4c206`.
-This candidate preserves the existing per-hunk staging UI and fixes audited filename, path,
-Git-inspection and commit-message handling issues. It has not yet been installed or accepted in a live Orca session.
+This fork preserves section-by-section staging and fixes audited filename, path,
+Git-inspection and commit-message handling issues.
 
 VS Code-style **Source Control** for Orca folder workspaces that hold more than one Git repository.
 Open a folder in Orca and the **Repositories** panel lists every Git repository inside it, laid out
@@ -24,9 +24,9 @@ Refresh and a `⋯` menu, then the commit message box and the Staged Changes / C
   .gitignore (untracked files), Stage, Unstage and Discard. ⌘/Ctrl+click and Shift+click select
   several files, and the row buttons then act on all of them (Esc clears the selection).
   Right-click a file for File History, Blame and Copy Relative Path.
-- **Hunks:** each hunk in a tracked file's diff has its own Stage / Discard (or Unstage) buttons,
+- **Sections:** each section in a tracked file's diff has its own Stage / Discard (or Unstage) buttons,
   and the diff stays open as you go. Only that section changes in the index; the other sections
-  stay unstaged. Arbitrary line selection within a hunk and partial staging of untracked files
+  stay unstaged. Arbitrary line selection within a section and partial staging of untracked files
   are not currently supported.
 - **Conflicts:** Merge Changes get their own group, where each file (or the whole group) can be
   settled with *Accept Current* or *Accept Incoming*, which takes that side's whole file and stages
@@ -112,7 +112,7 @@ remote, stash and commit names that are checked with git (`check-ref-format`, `s
 `rev-parse --verify`) before use. URLs that start with `-` or use the `ext::`/`fd::` transports are
 refused. Git never prompts (`GIT_TERMINAL_PROMPT=0`, `GIT_EDITOR=true`), so a push or pull that
 needs a password fails with an error instead of hanging. Destructive actions ask first; there is no
-hard reset, and force push uses `--force-with-lease`. A hunk is staged or discarded only if its text
+hard reset, and force push uses `--force-with-lease`. A section is staged or discarded only if its text
 still matches the current diff. Workspaces on SSH or remote hosts are not supported.
 
 ## Develop

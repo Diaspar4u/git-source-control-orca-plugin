@@ -528,8 +528,8 @@ export default function activate(orca) {
     // Unstaged hunks are staged or discarded; staged hunks are unstaged.
     hunk: async ({ path: file, hunk, staged = false, discard = false }, run, repo) => {
       await checkPaths(repo, [file])
-      if (typeof hunk !== 'string' || !hunk.startsWith('@@')) throw fail('invalid_params', 'Bad hunk.')
-      if (staged && discard) throw fail('invalid_params', 'Unstage the hunk before discarding it.')
+      if (typeof hunk !== 'string' || !hunk.startsWith('@@')) throw fail('invalid_params', 'Invalid section.')
+      if (staged && discard) throw fail('invalid_params', 'Unstage the section before discarding it.')
       const { stdout } = await run(['diff', '--no-color', '--no-ext-diff', '--no-textconv', ...(staged ? ['--cached'] : []), '--', file])
       const { header, hunks } = splitHunks(stdout)
       if (!hunks.includes(hunk)) throw fail('conflict', 'This change moved on since it was shown. Open the diff again.')

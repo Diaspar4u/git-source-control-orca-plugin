@@ -3,8 +3,8 @@
   "execution": "trusted-worker",
   "id": "git-source-control",
   "name": "Git Source Control (Andrey)",
-  "version": "0.1.0-ads.1",
-  "description": "VS Code-style Source Control for folders with many Git repositories: every repository's branch, changes and diff in Orca's sidebar, with commit, stage by hunk, sync, branches, stash, tags, history, blame and conflict resolution.",
+  "version": "0.1.0-ads.2",
+  "description": "VS Code-style Source Control for folders with many Git repositories: every repository's branch, changes and diff in Orca's sidebar, with commit, stage by section, sync, branches, stash, tags, history, blame and conflict resolution.",
   "license": "MIT",
   "icon": "assets/icon.png",
   "cover": {
@@ -14,7 +14,7 @@
   "screenshots": [
     {
       "path": "assets/screenshots/1-repositories.png",
-      "alt": "Three repositories in one folder: api open with staged and unstaged changes and a diff with per-hunk Stage and Discard buttons",
+      "alt": "Three repositories in one folder: api open with staged and unstaged changes and a diff with per-section Stage and Discard buttons",
       "caption": "Every repository in the folder, each with its own commit box",
       "theme": "dark"
     },
