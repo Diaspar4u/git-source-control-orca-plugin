@@ -24,7 +24,7 @@ function fail(code, message) {
 }
 const exists = (p) => access(p).then(() => true, () => false)
 
-export function git(cwd, args, { timeoutMs = 30_000, input } = {}) {
+export function git(cwd, args, { timeoutMs = 30_000, input, maxOutput = MAX_DIFF * 2 } = {}) {
   const env = {
     ...process.env,
     GIT_TERMINAL_PROMPT: '0', // fail instead of hanging on a credential prompt nobody can see
@@ -47,7 +47,7 @@ export function git(cwd, args, { timeoutMs = 30_000, input } = {}) {
     let stdout = ''
     let stderr = ''
     const timer = setTimeout(() => child.kill(), timeoutMs)
-    child.stdout.on('data', (c) => { if (stdout.length < MAX_DIFF * 2) stdout += c })
+    child.stdout.on('data', (c) => { if (stdout.length < maxOutput) stdout += c })
     child.stderr.on('data', (c) => { if (stderr.length < 100_000) stderr += c })
     child.on('error', (error) => {
       clearTimeout(timer)
@@ -143,6 +143,26 @@ export function parseNameStatus(out) {
     else { files.push({ status, path: t[i + 1] }); i += 2 }
   }
   return files
+}
+
+// `git blame --line-porcelain`: one entry per line with its commit, author, time and summary.
+export function parseBlame(out) {
+  const lines = []
+  const rows = out.split('\n')
+  let cur = null
+  for (const row of rows) {
+    if (cur === null) {
+      const m = /^([0-9a-f]{40,64}) \d+ \d+/.exec(row)
+      if (m) cur = { hash: m[1] }
+    } else if (row.startsWith('\t')) {
+      lines.push({ hash: cur.hash, author: cur.author ?? '', time: Number(cur['author-time'] ?? 0), summary: cur.summary ?? '', text: row.slice(1) })
+      cur = null
+    } else {
+      const sp = row.indexOf(' ')
+      if (sp > 0) cur[row.slice(0, sp)] = row.slice(sp + 1)
+    }
+  }
+  return lines
 }
 
 // A clone URL or path git may fetch from: no options, no whitespace, no
@@ -643,10 +663,12 @@ export default function activate(orca) {
     return orca.host.call('editor.open', { workspaceId, path: rel.split(path.sep).join('/') })
   })
 
-  orca.panels.handle('scm.log', async ({ repo, limit = 50 } = {}) => {
+  // The branch's last commits, or with `path` that file's history (following renames).
+  orca.panels.handle('scm.log', async ({ repo, limit = 50, path: file } = {}) => {
     checkRepo(repo)
+    if (file != null) checkPaths(repo, [file])
     const n = Math.max(1, Math.min(500, Number(limit) || 50))
-    const { code, stdout } = await git(repo, ['log', `-n${n}`, `--format=%h${SEP}%s${SEP}%an${SEP}%ar${SEP}%D`])
+    const { code, stdout } = await git(repo, ['log', `-n${n}`, `--format=%h${SEP}%s${SEP}%an${SEP}%ar${SEP}%D`, ...(file != null ? ['--follow', '--', file] : [])])
     return { commits: code === 0 ? parseLog(stdout) : [] } // no commits yet -> empty
   })
 
@@ -667,6 +689,16 @@ export default function activate(orca) {
     ])
     const [, author, email, date, body] = meta.stdout.split(SEP)
     return { hash: full, author, email, date, message: (body || '').trim(), files: parseNameStatus(files.stdout) }
+  })
+
+  // Who last changed each line of the file as it is on disk (uncommitted lines have an all-zero hash).
+  orca.panels.handle('scm.blame', async ({ repo, path: file } = {}) => {
+    checkRepo(repo)
+    checkPaths(repo, [file])
+    const { code, stdout, stderr } = await git(repo, ['blame', '--line-porcelain', '--', file], { maxOutput: 8_000_000 })
+    if (code !== 0) throw fail('action_failed', stderr.trim().split('\n').slice(-2).join('\n') || 'git blame failed')
+    const lines = parseBlame(stdout)
+    return { lines: lines.slice(0, 5000), truncated: lines.length > 5000 }
   })
 
   orca.panels.handle('scm.tags', async ({ repo } = {}) => {

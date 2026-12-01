@@ -288,3 +288,99 @@ test('resolves conflicts by side and skips collapsed repos', async () => {
   const skipped = (await handlers['scm.status']({ skip: [repo] })).repos[0]
   assert.deepEqual(skipped, { path: repo, stale: true })
 })
+
+test('commit details, commit actions, file history and .gitignore', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'scm-')))
+  const repo = path.join(root, 'r')
+  await mkdir(repo)
+  for (const args of [['init', '-q', '-b', 'main'], ['config', 'user.email', 't@example.com'], ['config', 'user.name', 'T']]) await git(repo, args)
+  const handlers = {}
+  activate({
+    log() {},
+    panels: { handle: (name, fn) => { handlers[name] = fn }, post() {} },
+    host: {
+      async call(method) {
+        if (method === 'workspace.readContext') return { workspaceId: 'w', displayName: 'r', branch: '' }
+        if (method === 'workspace.list') return { workspaces: [{ id: 'w', kind: 'folder', name: 'r', path: root, branch: null, hostId: null }] }
+        if (method === 'settings.get') return { settings: {} }
+      }
+    }
+  })
+  const status = async () => (await handlers['scm.status']()).repos[0]
+  const run = (action, extra) => handlers['scm.run']({ repo, action, ...extra })
+  const log = async (extra) => (await handlers['scm.log']({ repo, ...extra })).commits
+  const { readFile } = await import('node:fs/promises')
+
+  await status()
+  await writeFile(path.join(repo, 'a.txt'), '1\n')
+  await run('commit', { message: 'one', all: true })
+  await writeFile(path.join(repo, 'a.txt'), '2\n')
+  await writeFile(path.join(repo, 'b.txt'), 'b\n')
+  await run('commit', { message: 'two', all: true })
+  await git(repo, ['mv', 'b.txt', 'c.txt'])
+  await run('commit', { message: 'rename' })
+
+  // Details.
+  const [rename, two, one] = await log()
+  const shown = await handlers['scm.show']({ repo, hash: two.hash })
+  assert.equal(shown.message, 'two')
+  assert.equal(shown.author, 'T')
+  assert.deepEqual(shown.files, [{ status: 'M', path: 'a.txt' }, { status: 'A', path: 'b.txt' }])
+  assert.deepEqual((await handlers['scm.show']({ repo, hash: rename.hash })).files, [{ status: 'R', orig: 'b.txt', path: 'c.txt' }])
+  assert.match((await handlers['scm.show']({ repo, hash: one.hash, path: 'a.txt' })).text, /\+1/) // root commit
+  await assert.rejects(handlers['scm.show']({ repo, hash: '--all' }), /Invalid commit/)
+  await assert.rejects(handlers['scm.show']({ repo, hash: 'deadbeef' }), /doesn't exist/)
+
+  // File history follows the rename.
+  assert.deepEqual((await log({ path: 'c.txt' })).map((c) => c.subject), ['rename', 'two'])
+  assert.deepEqual((await log({ path: 'a.txt' })).map((c) => c.subject), ['two', 'one'])
+
+  // Branch from a commit, cherry-pick it back, revert, reset, detached checkout.
+  await run('createBranch', { branch: 'old', base: one.hash })
+  assert.equal(await readFile(path.join(repo, 'a.txt'), 'utf8'), '1\n')
+  await writeFile(path.join(repo, 'd.txt'), 'd\n')
+  await run('commit', { message: 'from old', all: true })
+  const [fromOld] = await log()
+  await run('switch', { branch: 'main' })
+  await run('cherryPick', { hash: fromOld.hash })
+  assert.equal((await log())[0].subject, 'from old')
+  await run('revertCommit', { hash: (await log())[0].hash })
+  assert.match((await log())[0].subject, /^Revert "from old"/)
+  await assert.rejects(run('resetTo', { hash: rename.hash, mode: 'hard' }), /soft or mixed/)
+  await run('resetTo', { hash: rename.hash, mode: 'soft' })
+  let st = await status()
+  assert.equal((await log())[0].subject, 'rename')
+  assert.equal(st.staged.length + st.changes.length, 0) // pick + revert cancel out
+  await run('checkoutCommit', { hash: two.hash })
+  assert.equal((await status()).detached, true)
+  await run('switch', { branch: 'main' })
+
+  // Cherry-pick that conflicts, then abort.
+  await run('switch', { branch: 'old' })
+  await writeFile(path.join(repo, 'a.txt'), 'old side\n')
+  await run('commit', { message: 'old a', all: true })
+  const [oldA] = await log()
+  await run('switch', { branch: 'main' })
+  await assert.rejects(run('cherryPick', { hash: oldA.hash }))
+  assert.equal((await status()).state, 'cherry-pick')
+  await run('cherryPickAbort')
+  assert.equal((await status()).state, null)
+
+  // Blame: committed lines name their commit, edited lines are not committed yet.
+  await writeFile(path.join(repo, 'a.txt'), '2\nnew line\n')
+  const blame = (await handlers['scm.blame']({ repo, path: 'a.txt' })).lines
+  assert.deepEqual(blame.map((l) => [l.text, l.summary]), [['2', 'two'], ['new line', 'Version of a.txt from a.txt']])
+  assert.match(blame[1].hash, /^0+$/)
+  assert.equal(blame[0].author, 'T')
+  await git(repo, ['checkout', '--', 'a.txt'])
+
+  // .gitignore.
+  await writeFile(path.join(repo, 'x.log'), 'x\n')
+  await writeFile(path.join(repo, '.gitignore'), 'node_modules') // no trailing newline
+  await run('ignore', { pattern: '*.log' })
+  await run('ignore', { pattern: '*.log' }) // no duplicate
+  assert.equal(await readFile(path.join(repo, '.gitignore'), 'utf8'), 'node_modules\n*.log\n')
+  assert.deepEqual((await status()).changes.map((f) => f.path), ['.gitignore'])
+  await assert.rejects(run('ignore', { pattern: 'a\nb' }), /Invalid/)
+  await assert.rejects(run('ignore', { pattern: '!keep' }), /Invalid/)
+})

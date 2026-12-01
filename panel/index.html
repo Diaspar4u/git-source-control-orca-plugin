@@ -188,6 +188,11 @@
         border-radius: 8px;
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
       }
+      .qpbox.wide { max-height: calc(100vh - 12px); display: flex; flex-direction: column; }
+      .qpbox.wide > .scroll { overflow: auto; min-height: 0; }
+      .blame { font: 11px/1.5 var(--mono); white-space: pre; }
+      .blame .g { display: inline-block; width: 26ch; color: var(--muted); overflow: hidden; text-overflow: ellipsis; vertical-align: top; margin-right: 1ch; }
+      .blame .g.first { color: var(--accent); }
       .qtitle { font-size: 12px; color: var(--muted); padding: 0 2px 5px; display: flex; gap: 6px; align-items: center; }
       .qpbox input { width: 100%; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--accent); border-radius: 4px; padding: 4px 6px; }
       .qmsg { font-size: 12px; color: var(--danger); padding: 4px 2px 0; }
@@ -478,9 +483,9 @@
       }
       const ask = (title, opts) => quickPick({ title, input: true, ...(opts || {}) })
 
-      function showDialog(title, body) {
+      function showDialog(title, body, wide) {
         closeMenu()
-        const box = el('div', { className: 'qpbox', role: 'dialog' })
+        const box = el('div', { className: `qpbox${wide ? ' wide' : ''}`, role: 'dialog' })
         const overlay = el('div', { className: 'qp' }, box)
         const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey, true) }
         const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close() } }
@@ -762,6 +767,71 @@
         const pattern = await quickPick({ title: 'Add to .gitignore', placeholder: 'What should Git ignore?', items })
         if (pattern) run(repo, 'ignore', { pattern })
       }
+      // Right-click on a changed file.
+      function fileMenu(repo, f, staged, slot) {
+        const tracked = !f.untracked
+        return [
+          { label: 'Open File', run: () => openFile(repo, f), disabled: f.status === 'D' },
+          { label: diffs.has(`${repo.path}|${staged}|${f.path}`) ? 'Hide Changes' : 'Open Changes', run: () => toggleDiff(repo, f, staged, slot) },
+          '-',
+          { label: 'File History', run: () => fileHistory(repo, f.path), disabled: !tracked },
+          { label: 'Blame', run: () => blame(repo, f.path), disabled: !tracked || f.status === 'D' },
+          '-',
+          { label: 'Copy Relative Path', run: () => copyText(f.path) },
+          { label: 'Add to .gitignore…', run: () => ignoreFile(repo, f), hidden: tracked }
+        ]
+      }
+      async function fileHistory(repo, file) {
+        let commits
+        try {
+          commits = (await plugin.request('scm.log', { repo: repo.path, path: file, limit: 200 })).commits
+        } catch (e) {
+          return showError(e.message || String(e))
+        }
+        const list = el('ul')
+        for (const c of commits) {
+          const slot = el('div')
+          const li = el('li', { className: 'commit', tabIndex: 0, title: `${c.hash} ${c.subject}\n${c.author}, ${c.when}` },
+            el('span', { className: 'h', textContent: c.hash }), el('span', { className: 's', textContent: c.subject }),
+            el('span', { className: 'm', textContent: `${c.author}, ${c.when}` }))
+          const toggle = async () => {
+            if (slot.childNodes.length) return slot.replaceChildren()
+            try {
+              const { text } = await plugin.request('scm.show', { repo: repo.path, hash: c.hash, path: file })
+              slot.replaceChildren(diffView(text || '(no changes to this path in this commit; it may have had another name)'))
+            } catch (e) {
+              showError(e.message || String(e))
+            }
+          }
+          li.addEventListener('click', toggle)
+          li.addEventListener('keydown', (e) => { if (e.key === 'Enter') toggle() })
+          list.append(li, slot)
+        }
+        if (!commits.length) list.append(el('li', { className: 'note', textContent: 'No commits touch this file yet.' }))
+        showDialog(`History of ${file}`, el('div', { className: 'scroll' }, list), true)
+      }
+      async function blame(repo, file) {
+        let res
+        try {
+          res = await plugin.request('scm.blame', { repo: repo.path, path: file }, { timeoutMs: 60000 })
+        } catch (e) {
+          return showError(e.message || String(e))
+        }
+        const pre = el('div', { className: 'blame' })
+        let prev = null
+        for (const l of res.lines) {
+          const first = l.hash !== prev
+          prev = l.hash
+          const local = /^0+$/.test(l.hash)
+          const when = l.time ? new Date(l.time * 1000).toISOString().slice(0, 10) : ''
+          const gutter = first ? (local ? 'Not committed yet' : `${l.hash.slice(0, 7)} ${when} ${l.author}`) : ''
+          pre.append(el('div', {},
+            el('span', { className: `g${first ? ' first' : ''}`, textContent: gutter, title: local ? 'Not committed yet' : `${l.hash.slice(0, 10)} ${l.author}, ${when}\n${l.summary}` }),
+            l.text || ' '))
+        }
+        if (res.truncated) pre.append(el('div', { className: 'note', textContent: '… only the first 5000 lines are shown' }))
+        showDialog(`Blame ${file}`, el('div', { className: 'scroll' }, pre), true)
+      }
       async function openFile(repo, f) {
         try {
           await plugin.request('scm.open', { repo: repo.path, path: f.path })
@@ -907,7 +977,13 @@
           }
           const stLabel = { M: 'Modified', A: 'Added', D: 'Deleted', R: 'Renamed', C: 'Copied', U: 'Untracked', T: 'Type changed', '!': 'Conflict' }[f.status] || f.status
           const sel = selection.group === group && selection.paths.has(f.path)
-          list.append(el('li', { className: `file${f.status === 'D' ? ' del' : ''}${sel ? ' sel' : ''}` }, name, fa, el('span', { className: `st ${f.status}`, textContent: f.status, title: stLabel })), slot)
+          const row = el('li', { className: `file${f.status === 'D' ? ' del' : ''}${sel ? ' sel' : ''}` })
+          row.addEventListener('contextmenu', (e) => {
+            e.preventDefault()
+            openMenu({ getBoundingClientRect: () => ({ left: e.clientX, right: e.clientX + 200, top: e.clientY, bottom: e.clientY }) }, fileMenu(repo, f, staged, slot))
+          })
+          row.append(name, fa, el('span', { className: `st ${f.status}`, textContent: f.status, title: stLabel }))
+          list.append(row, slot)
         }
         return el('div', {}, head, list)
       }
