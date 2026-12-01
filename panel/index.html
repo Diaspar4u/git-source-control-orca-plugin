@@ -144,6 +144,15 @@
       li.commit { display: flex; gap: 6px; align-items: baseline; padding: 1px 2px 1px 10px; font-size: 12px; min-width: 0; }
       li.commit .s { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       li.commit .h { font: 11px var(--mono); color: var(--accent); flex-shrink: 0; }
+      li.commit { cursor: pointer; }
+      li.commit:hover { background: var(--hover); }
+      li.commit .acts { margin-left: auto; }
+      li.commit:hover .acts, li.commit:focus-within .acts { display: inline-flex; }
+      .cinfo { margin: 2px 0 6px 10px; padding: 4px 6px; border-left: 2px solid var(--line); font-size: 12px; }
+      .cinfo .msg { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 4px; }
+      .cinfo .who { color: var(--muted); font-size: 11px; margin-bottom: 4px; }
+      .cinfo ul { margin: 0; padding: 0; list-style: none; }
+      .cinfo li.file { padding-left: 0; }
       li.commit .m { color: var(--muted); font-size: 11px; flex-shrink: 0; }
       .tag { font-size: 10.5px; padding: 0 5px; border-radius: 999px; background: var(--soft); color: var(--muted); margin-left: 4px; }
 
@@ -543,9 +552,10 @@
         const local = repo.branches.remote.some((r) => r.name === pick.ref) && repo.branches.local.find((b) => b.name === remoteShort(pick.ref))
         run(repo, 'switch', { branch: local ? local.name : pick.ref })
       }
+      // `from`: true to pick a ref, or a ref/commit to branch from.
       async function createBranch(repo, from) {
-        let base
-        if (from) {
+        let base = typeof from === 'string' ? from : undefined
+        if (from === true) {
           base = await quickPick({ title: 'Create branch from', placeholder: 'Select a ref to create the branch from', items: await refItems(repo, { tags: true }) })
           if (base == null) return
         }
@@ -867,6 +877,92 @@
           render()
         }
       }
+      async function copyText(text) {
+        try {
+          await navigator.clipboard.writeText(text)
+        } catch {
+          // The sandbox may block the clipboard: show it selected so ⌘C / Ctrl+C copies it.
+          await ask('Copy', { value: text, hint: 'Press ⌘C / Ctrl+C, then Esc.' })
+        }
+      }
+      function commitMenu(repo, c) {
+        const onBranch = !!repo.branch && !repo.detached
+        return [
+          { label: 'Copy Commit Hash', run: () => copyText(commitInfo.get(`${repo.path}|${c.hash}`)?.hash || c.hash) },
+          { label: 'Copy Commit Message', run: () => copyText(commitInfo.get(`${repo.path}|${c.hash}`)?.message || c.subject) },
+          '-',
+          { label: 'Checkout (Detached)', run: () => run(repo, 'checkoutCommit', { hash: c.hash }) },
+          { label: 'Create Branch From Commit…', run: () => createBranch(repo, c.hash) },
+          '-',
+          { label: 'Cherry-pick Commit', run: () => run(repo, 'cherryPick', { hash: c.hash }) },
+          { label: 'Revert Commit', run: async () => await confirm(`Create a new commit that undoes ${c.hash} "${c.subject}"?`, 'Revert') && run(repo, 'revertCommit', { hash: c.hash }) },
+          { label: 'Reset Current Branch to Here', disabled: !onBranch, sub: [
+            { label: 'Soft (keep changes staged)', run: async () => await confirm(`Move ${repo.branch} back to ${c.hash}? Later commits' changes stay staged.`, 'Reset') && run(repo, 'resetTo', { hash: c.hash, mode: 'soft' }) },
+            { label: 'Mixed (keep changes unstaged)', run: async () => await confirm(`Move ${repo.branch} back to ${c.hash}? Later commits' changes stay in your files, unstaged.`, 'Reset') && run(repo, 'resetTo', { hash: c.hash, mode: 'mixed' }) }
+          ] }
+        ]
+      }
+      async function toggleCommit(repo, c) {
+        const key = `${repo.path}|${c.hash}`
+        if (openCommits.has(key)) { openCommits.delete(key); return render() }
+        openCommits.add(key)
+        if (!commitInfo.has(key)) {
+          try {
+            commitInfo.set(key, await plugin.request('scm.show', { repo: repo.path, hash: c.hash }))
+          } catch (e) {
+            openCommits.delete(key)
+            showError(e.message || String(e))
+          }
+        }
+        render()
+      }
+      async function toggleCommitDiff(repo, hash, f) {
+        const key = `${repo.path}|${hash}|${f.path}`
+        if (commitDiffs.has(key)) { commitDiffs.delete(key); return render() }
+        try {
+          commitDiffs.set(key, (await plugin.request('scm.show', { repo: repo.path, hash, path: f.path })).text || '(no textual changes)')
+        } catch (e) {
+          showError(e.message || String(e))
+        }
+        render()
+      }
+      // One commit's message, author and files; click a file for its diff in that commit.
+      function commitDetails(repo, hash) {
+        const info = commitInfo.get(`${repo.path}|${hash}`)
+        const box = el('div', { className: 'cinfo' },
+          el('div', { className: 'msg', textContent: info.message }),
+          el('div', { className: 'who', textContent: `${info.author} <${info.email}> · ${info.date} · ${info.hash.slice(0, 10)}` }))
+        const list = el('ul')
+        for (const f of info.files) {
+          const slash = f.path.lastIndexOf('/')
+          const name = el('span', { className: 'fname', tabIndex: 0, title: `${f.orig ? `${f.orig} → ` : ''}${f.path} • click for diff` },
+            f.path.slice(slash + 1), slash > 0 ? el('span', { className: 'dir', textContent: f.path.slice(0, slash) }) : null)
+          name.addEventListener('click', () => toggleCommitDiff(repo, hash, f))
+          name.addEventListener('keydown', (e) => { if (e.key === 'Enter') toggleCommitDiff(repo, hash, f) })
+          list.append(el('li', { className: `file${f.status === 'D' ? ' del' : ''}` }, name, el('span', { className: `st ${f.status}`, textContent: f.status })))
+          const diff = commitDiffs.get(`${repo.path}|${hash}|${f.path}`)
+          if (diff) list.append(diffView(diff))
+        }
+        if (!info.files.length) list.append(el('li', { className: 'note', textContent: 'No file changes.' }))
+        box.append(list)
+        return box
+      }
+      function commitList(repo, commits) {
+        const list = el('ul')
+        for (const c of commits) {
+          const li = el('li', { className: 'commit', tabIndex: 0, title: `${c.hash} ${c.subject}\n${c.author}, ${c.when}${c.refs ? `\n${c.refs}` : ''}` },
+            el('span', { className: 'h', textContent: c.hash }),
+            el('span', { className: 's' }, c.subject, c.refs ? el('span', { className: 'tag', textContent: c.refs.replace(/^HEAD -> /, '') }) : null),
+            el('span', { className: 'acts' }, ib('more', 'Commit Actions…', (b) => openMenu(b, commitMenu(repo, c)))),
+            el('span', { className: 'm', textContent: c.when }))
+          li.addEventListener('click', () => toggleCommit(repo, c))
+          li.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === li) toggleCommit(repo, c) })
+          list.append(li)
+          if (openCommits.has(`${repo.path}|${c.hash}`) && commitInfo.has(`${repo.path}|${c.hash}`)) list.append(commitDetails(repo, c.hash))
+        }
+        if (!commits.length) list.append(el('li', { className: 'note', textContent: 'No commits yet.' }))
+        return list
+      }
       function historyView(repo) {
         const head = el('div', { className: 'group' }, el('span', { className: 'grow', textContent: 'Commits' }),
           el('span', { className: 'acts' }, ib('discard', 'Undo Last Commit', async () => await confirm('Undo the last commit? Its changes stay staged.') && run(repo, 'undoCommit'))),
@@ -876,16 +972,7 @@
           loadLog(repo)
           return el('div', {}, head, el('div', { className: 'note', textContent: 'Loading…' }))
         }
-        const list = el('ul')
-        for (const c of commits) {
-          const li = el('li', { className: 'commit', title: `${c.hash} ${c.subject}\n${c.author}, ${c.when}${c.refs ? `\n${c.refs}` : ''}` },
-            el('span', { className: 'h', textContent: c.hash }),
-            el('span', { className: 's' }, c.subject, c.refs ? el('span', { className: 'tag', textContent: c.refs.replace(/^HEAD -> /, '') }) : null),
-            el('span', { className: 'm', textContent: c.when }))
-          list.append(li)
-        }
-        if (!commits.length) list.append(el('li', { className: 'note', textContent: 'No commits yet.' }))
-        return el('div', {}, head, list)
+        return el('div', {}, head, commitList(repo, commits))
       }
 
       function repoView(repo) {
@@ -904,7 +991,7 @@
         }
 
         const branchLabel = repo.detached ? `${repo.oid || 'HEAD'}` : repo.branch || 'HEAD'
-        const suffix = repo.state === 'merge' ? ' (Merging)' : repo.state === 'rebase' ? ' (Rebasing)' : ''
+        const suffix = { merge: ' (Merging)', rebase: ' (Rebasing)', 'cherry-pick': ' (Cherry-picking)', revert: ' (Reverting)' }[repo.state] || ''
         const branchBtn = ib('branch', `${repo.detached ? 'Detached HEAD' : repo.branch}${suffix} • Checkout to…`, () => checkoutTo(repo), branchLabel + suffix, 'branch')
         const tools = el('span', { className: 'tools' })
         const canSync = repo.remotes.length && !repo.detached
@@ -936,6 +1023,12 @@
             el('span', { className: 'grow', textContent: repo.conflicts.length ? 'Rebasing. Resolve the conflicts and stage them, then continue.' : 'Rebasing. Continue when you are ready.' }),
             el('button', { textContent: 'Continue', onclick: () => run(repo, 'rebaseContinue') }),
             el('button', { textContent: 'Abort', onclick: async () => await confirm('Abort the rebase?') && run(repo, 'rebaseAbort') })))
+        } else if (repo.state === 'cherry-pick' || repo.state === 'revert') {
+          const [what, act] = repo.state === 'revert' ? ['Reverting', 'revert'] : ['Cherry-picking', 'cherryPick']
+          body.append(el('div', { className: 'banner' },
+            el('span', { className: 'grow', textContent: repo.conflicts.length ? `${what}. Resolve the conflicts and stage them, then continue.` : `${what}. Continue when you are ready.` }),
+            el('button', { textContent: 'Continue', onclick: () => run(repo, `${act}Continue`) }),
+            el('button', { textContent: 'Abort', onclick: async () => await confirm(`Abort the ${repo.state}?`) && run(repo, `${act}Abort`) })))
         }
 
         const box = el('textarea', { placeholder: `Message (⌘Enter to commit on "${branchLabel}")`, value: messages.get(repo.path) || '', rows: 1 })

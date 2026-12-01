@@ -133,6 +133,18 @@ export function parseLog(out) {
   })
 }
 
+// `--name-status -z`: status, path (renames and copies: status, old path, new path).
+export function parseNameStatus(out) {
+  const t = out.split('\0')
+  const files = []
+  for (let i = 0; i + 1 < t.length && t[i]; ) {
+    const status = t[i][0]
+    if (status === 'R' || status === 'C') { files.push({ status, orig: t[i + 1], path: t[i + 2] }); i += 3 }
+    else { files.push({ status, path: t[i + 1] }); i += 2 }
+  }
+  return files
+}
+
 // A clone URL or path git may fetch from: no options, no whitespace, no
 // command-running transports.
 // Splits `git diff` output for one file into its header and hunks, each hunk ending in a newline.
@@ -223,12 +235,15 @@ export default function activate(orca) {
     return { id: row.id, name: row.name, kind: row.kind, path: row.path, remote: row.hostId != null && row.hostId !== 'local' }
   }
 
-  // 'merge' or 'rebase' while one is stopped (usually on conflicts), else null.
+  // 'merge', 'rebase', 'cherry-pick' or 'revert' while one is stopped (usually on conflicts), else null.
   async function repoState(repo) {
-    const r = await git(repo, ['rev-parse', '--git-path', 'MERGE_HEAD', '--git-path', 'rebase-merge', '--git-path', 'rebase-apply'])
+    const r = await git(repo, ['rev-parse', '--git-path', 'MERGE_HEAD', '--git-path', 'rebase-merge', '--git-path', 'rebase-apply',
+      '--git-path', 'CHERRY_PICK_HEAD', '--git-path', 'REVERT_HEAD'])
     if (r.code !== 0) return null
-    const [merge, rebaseMerge, rebaseApply] = r.stdout.trim().split('\n').map((p) => path.resolve(repo, p))
+    const [merge, rebaseMerge, rebaseApply, pick, revert] = r.stdout.trim().split('\n').map((p) => path.resolve(repo, p))
     if ((await exists(rebaseMerge)) || (await exists(rebaseApply))) return 'rebase'
+    if (await exists(pick)) return 'cherry-pick'
+    if (await exists(revert)) return 'revert'
     return (await exists(merge)) ? 'merge' : null
   }
 
@@ -299,6 +314,13 @@ export default function activate(orca) {
       if ((await git(repo, ['show-ref', '--verify', '--quiet', `refs/${kind}/${name}`])).code === 0) return kind
     }
     throw fail('invalid_params', `"${name}" doesn't exist. Press Refresh.`)
+  }
+  // A commit named by its (short) hash; returns the full hash.
+  async function checkCommit(repo, hash) {
+    if (typeof hash !== 'string' || !/^[0-9a-f]{4,64}$/i.test(hash)) throw fail('invalid_params', 'Invalid commit.')
+    const r = await git(repo, ['rev-parse', '--verify', '--quiet', `${hash}^{commit}`])
+    if (r.code !== 0) throw fail('invalid_params', `Commit ${hash} doesn't exist. Press Refresh.`)
+    return r.stdout.trim()
   }
   async function remotesOf(repo) {
     return (await git(repo, ['remote'])).stdout.split('\n').filter(Boolean)
@@ -412,8 +434,17 @@ export default function activate(orca) {
     },
     createBranch: async ({ branch, base }, run, repo) => {
       await checkNewBranch(repo, branch)
-      if (base != null) await checkRef(repo, base, ['heads', 'remotes', 'tags'])
-      return run(['switch', '-c', branch, ...(base != null ? [base] : [])])
+      // The base is a branch or tag, or else a commit hash.
+      let from = base
+      if (base != null) {
+        try {
+          await checkRef(repo, base, ['heads', 'remotes', 'tags'])
+        } catch (e) {
+          if (!/^[0-9a-f]{4,64}$/i.test(base)) throw e
+          from = await checkCommit(repo, base)
+        }
+      }
+      return run(['switch', '-c', branch, ...(from != null ? [from] : [])])
     },
     renameBranch: async ({ branch }, run, repo) => run(['branch', '-m', await checkNewBranch(repo, branch)]),
     deleteBranch: async ({ branch, force = false }, run, repo) => {
@@ -429,6 +460,20 @@ export default function activate(orca) {
       return run(['merge', '--no-edit', branch], NET)
     },
     mergeAbort: (p, run) => run(['merge', '--abort']),
+
+    // Commits from the history list
+    cherryPick: async ({ hash }, run, repo) => run(['cherry-pick', await checkCommit(repo, hash)]),
+    cherryPickContinue: (p, run) => run(['cherry-pick', '--continue']),
+    cherryPickAbort: (p, run) => run(['cherry-pick', '--abort']),
+    revertCommit: async ({ hash }, run, repo) => run(['revert', '--no-edit', await checkCommit(repo, hash)]),
+    revertContinue: (p, run) => run(['revert', '--continue']),
+    revertAbort: (p, run) => run(['revert', '--abort']),
+    checkoutCommit: async ({ hash }, run, repo) => run(['switch', '--detach', await checkCommit(repo, hash)]),
+    // Soft keeps the undone commits' changes staged, mixed keeps them unstaged. No hard reset.
+    resetTo: async ({ hash, mode }, run, repo) => {
+      if (mode !== 'soft' && mode !== 'mixed') throw fail('invalid_params', 'Reset mode must be soft or mixed.')
+      return run(['reset', '-q', `--${mode}`, await checkCommit(repo, hash)])
+    },
     rebase: async ({ branch }, run, repo) => {
       await checkRef(repo, branch, ['heads', 'remotes', 'tags'])
       return run(['rebase', branch], NET)
@@ -501,6 +546,25 @@ export default function activate(orca) {
     const n = Math.max(1, Math.min(500, Number(limit) || 50))
     const { code, stdout } = await git(repo, ['log', `-n${n}`, `--format=%h${SEP}%s${SEP}%an${SEP}%ar${SEP}%D`])
     return { commits: code === 0 ? parseLog(stdout) : [] } // no commits yet -> empty
+  })
+
+  // One commit: its message and changed files, or with `path` that file's diff in it (against the
+  // first parent, so merges show what they brought in).
+  orca.panels.handle('scm.show', async ({ repo, hash, path: file } = {}) => {
+    checkRepo(repo)
+    const full = await checkCommit(repo, hash)
+    const tree = ['diff-tree', '--no-commit-id', '--root', '-r', '-M', '-m', '--first-parent', '--no-color', '--no-ext-diff']
+    if (file != null) {
+      checkPaths(repo, [file])
+      const { stdout } = await git(repo, [...tree, '-p', full, '--', file])
+      return { text: stdout.length > MAX_DIFF ? stdout.slice(0, MAX_DIFF) + '\n… (diff truncated)' : stdout }
+    }
+    const [meta, files] = await Promise.all([
+      git(repo, ['show', '-s', `--format=%H${SEP}%an${SEP}%ae${SEP}%ad${SEP}%B`, '--date=format:%Y-%m-%d %H:%M', full]),
+      git(repo, [...tree, '--name-status', '-z', full])
+    ])
+    const [, author, email, date, body] = meta.stdout.split(SEP)
+    return { hash: full, author, email, date, message: (body || '').trim(), files: parseNameStatus(files.stdout) }
   })
 
   orca.panels.handle('scm.tags', async ({ repo } = {}) => {
