@@ -20,6 +20,21 @@
         "entry": "panel/index.html"
       }
     ],
+    "statusBarItems": [
+      {
+        "id": "scm",
+        "text": "Git",
+        "icon": "branch",
+        "tooltip": "Git Source Control",
+        "command": "scm.summary"
+      }
+    ],
+    "commands": [
+      {
+        "id": "scm.summary",
+        "title": "Git: Show repository summary"
+      }
+    ],
     "settings": [
       {
         "key": "scanDepth",

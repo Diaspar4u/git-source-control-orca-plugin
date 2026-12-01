@@ -284,7 +284,78 @@ export default function activate(orca) {
     const skipped = new Set(Array.isArray(skip) ? skip : [])
     const repos = await Promise.all(found.map((r) => (skipped.has(r) ? { path: r, stale: true } : repoStatus(r))))
     autoFetch(repos, Number(autoFetchMinutes) || 0)
+    lastPanelPoll = Date.now()
+    updateStatusBar(workspace, found, repos)
     return { workspace, root, repos, truncated: found.length >= MAX_REPOS }
+  })
+
+  // ---------- status bar ----------
+  // Branch and change count of the focused folder's repositories. Panel polls keep it fresh; while
+  // the panel is closed the worker re-checks every minute with a plain `git status`.
+  const summaries = new Map() // repo -> { branch, changes, conflicts, ahead, behind }
+  let lastPanelPoll = 0
+  let barKey = ''
+
+  function updateStatusBar(workspace, found, repos) {
+    for (const r of repos) {
+      if (r.stale) continue
+      summaries.set(r.path, r.error ? null : {
+        branch: r.detached ? `${r.oid ?? 'HEAD'} (detached)` : r.branch ?? 'HEAD',
+        changes: r.staged.length + r.changes.length + r.conflicts.length,
+        conflicts: r.conflicts.length,
+        ahead: r.ahead,
+        behind: r.behind
+      })
+    }
+    for (const p of summaries.keys()) if (!found.includes(p)) summaries.delete(p)
+    const list = found.map((p) => summaries.get(p)).filter(Boolean)
+    const changes = list.reduce((n, s) => n + s.changes, 0)
+    const ahead = list.reduce((n, s) => n + s.ahead, 0)
+    const behind = list.reduce((n, s) => n + s.behind, 0)
+    const sync = ahead || behind ? ` ${behind}↓ ${ahead}↑` : ''
+    const text = list.length === 1
+      ? `${list[0].branch}${changes ? ` · ${changes}` : ''}${sync}`
+      : `${list.length} repos${changes ? ` · ${changes} changes` : ''}${sync}`
+    const item = {
+      id: 'scm',
+      visible: list.length > 0,
+      text,
+      icon: 'branch',
+      tone: list.some((s) => s.conflicts) ? 'warning' : 'neutral',
+      tooltip: list.length ? `Git: ${workspace?.name ?? ''}. Click for every repository.` : 'Git Source Control'
+    }
+    const key = JSON.stringify(item)
+    if (key === barKey) return
+    barKey = key
+    orca.host.call('statusBar.update', item).catch(() => {})
+  }
+
+  async function pollStatusBar() {
+    if (Date.now() - lastPanelPoll < 50_000) return
+    const workspace = await focusedWorkspace().catch(() => null)
+    if (!workspace?.path || workspace.remote) return updateStatusBar(workspace, [], [])
+    const { scanDepth = 3 } = await readSettings()
+    const dir = await realpath(workspace.path).catch(() => workspace.path)
+    const found = await findRepos(dir, Math.max(0, Math.min(8, Number(scanDepth) || 0)))
+    const repos = await Promise.all(found.map(async (r) => {
+      const { code, stdout } = await git(r, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'])
+      return code === 0 ? { path: r, ...parseStatus(stdout) } : { path: r, error: true }
+    }))
+    updateStatusBar(workspace, found, repos)
+  }
+  const barTimer = setInterval(() => pollStatusBar().catch((e) => orca.log(`status bar: ${e.message}`)), 60_000)
+  barTimer.unref?.()
+  setTimeout(() => pollStatusBar().catch(() => {}), 2_000).unref?.()
+
+  // Clicking the status bar item: one line per repository.
+  orca.commands?.register('scm.summary', async () => {
+    const rows = [...summaries].filter(([, s]) => s)
+    if (!rows.length) return 'No Git repositories in the focused folder.'
+    return rows.map(([p, s]) => {
+      const name = root && p.startsWith(root + path.sep) ? p.slice(root.length + 1) : path.basename(p)
+      const bits = [s.changes ? `${s.changes} changed` : 'clean', s.conflicts ? `${s.conflicts} conflicts` : '', s.behind || s.ahead ? `${s.behind}↓ ${s.ahead}↑` : ''].filter(Boolean)
+      return `${name}  ${s.branch}  ${bits.join(', ')}`
+    }).join('\n')
   })
 
   // Opt-in (setting "autoFetchMinutes"): fetch repositories that have a remote in the background, at
@@ -647,4 +718,6 @@ export default function activate(orca) {
       busy.delete('clone')
     }
   })
+
+  return { dispose: () => clearInterval(barTimer) }
 }
