@@ -11,7 +11,8 @@ Refresh and a `⋯` menu, then the commit message box and the Staged Changes / C
   branch); sync (`pull` then `push`, with ↓/↑ counts) or *Publish Branch* when there is no upstream; Commit; Refresh.
 - **Commit box:** ⌘/Ctrl+Enter commits. With nothing staged it offers to commit everything. The
   dropdown has *Commit (Amend)*, *Commit & Push* and *Commit & Sync*.
-- **Files:** click a file to see its diff; hover for Stage, Unstage and Discard. The group headers
+- **Files:** click a file to see its diff; hover for Stage, Unstage and Discard. Each hunk in the
+  diff has its own Stage / Discard (or Unstage) buttons, and the diff stays open as you go. The group headers
   have Stage All, Unstage All and Discard All. Merge conflicts get their own group, where each file
   (or the whole group) can be settled with *Accept Current* or *Accept Incoming*, which takes that
   side's whole file and stages it.
@@ -27,7 +28,8 @@ Refresh and a `⋯` menu, then the commit message box and the Staged Changes / C
   - **Stash**: Stash, Stash (Include Untracked), Stash Staged, Apply/Pop Latest Stash, Apply/Pop Stash…, Drop Stash…, Drop All Stashes…
   - **Tags**: Create Tag…, Delete Tag…, Delete Remote Tag…, Push Tags
   - Show Commit History (last 50 commits), Show Git Output (every command the plugin ran)
-- **Top bar:** Clone Repository… (into the opened folder), Collapse All, Refresh.
+- **Top bar:** Clone Repository… (into the opened folder), Show Only Repositories With Changes,
+  Collapse All, Refresh. With two or more repositories a filter box matches names and branches.
 
 The panel re-checks expanded repositories every 5 seconds while it is visible, so changes made by
 agents show up on their own. Collapsed repositories are re-checked every 30 seconds, and right away

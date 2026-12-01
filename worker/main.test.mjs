@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import activate, { findRepos, git, parseStatus, safeRelPath } from './main.mjs'
+import activate, { findRepos, git, parseStatus, safeRelPath, splitHunks } from './main.mjs'
 
 test('parseStatus', () => {
   const out = [
@@ -258,6 +258,28 @@ test('resolves conflicts by side and skips collapsed repos', async () => {
   assert.equal(await read('a.txt'), 'main\n')
   assert.equal(await read('gone.txt'), 'main\n')
   await run('commit', { message: 'merged' })
+
+  // Hunks: two separate edits in one file.
+  const lines = Array.from({ length: 30 }, (_, i) => `line ${i}`)
+  await writeFile(path.join(repo, 'h.txt'), lines.join('\n') + '\n')
+  await run('commit', { message: 'h', all: true })
+  lines[1] = 'first edit'
+  lines[25] = 'second edit'
+  await writeFile(path.join(repo, 'h.txt'), lines.join('\n') + '\n')
+  const diff = async (staged) => splitHunks((await handlers['scm.diff']({ repo, path: 'h.txt', staged })).text).hunks
+  const [first, second] = await diff(false)
+  assert.match(first, /\+first edit/)
+  assert.match(second, /\+second edit/)
+  await assert.rejects(run('hunk', { path: 'h.txt', hunk: '@@ -1 +1 @@\n-x\n+y\n' }), /moved on/)
+  await run('hunk', { path: 'h.txt', hunk: first })
+  assert.deepEqual(await diff(true), [first])
+  assert.deepEqual(await diff(false), [second])
+  await run('hunk', { path: 'h.txt', hunk: second, discard: true })
+  assert.deepEqual(await diff(false), [])
+  await run('hunk', { path: 'h.txt', hunk: first, staged: true })
+  assert.equal((await diff(false)).length, 1)
+  assert.equal((await diff(true)).length, 0)
+  assert.doesNotMatch(await read('h.txt'), /second edit/)
 
   const skipped = (await handlers['scm.status']({ skip: [repo] })).repos[0]
   assert.deepEqual(skipped, { path: repo, stale: true })

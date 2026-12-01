@@ -57,6 +57,10 @@
       [hidden] { display: none !important; }
 
       /* Top bar */
+      .filter { padding: 0 2px 6px; }
+      .filter input { width: 100%; box-sizing: border-box; font: inherit; font-size: 12px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 3px 6px; }
+      .filter input:focus { outline: none; border-color: var(--accent); }
+      button.ib.on { background: var(--soft); color: var(--accent); }
       .top { display: flex; align-items: center; gap: 2px; padding: 0 2px 6px; }
       .where { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .where b { color: var(--fg); font-weight: 600; }
@@ -133,6 +137,9 @@
         font: 11px/1.45 var(--mono);
         white-space: pre;
       }
+      pre.diff .hacts { float: right; display: inline-flex; gap: 1px; }
+      pre.diff .hacts button.ib { padding: 0 3px; }
+      pre.diff .hacts svg.i { width: 13px; height: 13px; }
       .add { color: var(--added); } .del-l { color: var(--danger); } .hunk { color: var(--accent); }
       li.commit { display: flex; gap: 6px; align-items: baseline; padding: 1px 2px 1px 10px; font-size: 12px; min-width: 0; }
       li.commit .s { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -194,6 +201,7 @@
       <div class="where" id="where">Looking for the focused workspace…</div>
       <span id="topTools"></span>
     </div>
+    <div class="filter" id="filterRow" hidden><input id="filter" type="search" placeholder="Filter repositories" aria-label="Filter repositories" /></div>
     <div class="error" id="error" hidden></div>
     <div id="repos"></div>
 
@@ -215,6 +223,7 @@
         publish: '<path d="M12 13v8"/><path d="M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2"/><path d="m8 17 4-4 4 4"/>',
         plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
         minus: '<path d="M5 12h14"/>',
+        filter: '<path d="M22 3H2l8 9.46V19l4 2v-8.54L22 3z"/>',
         current: '<circle cx="12" cy="12" r="3"/><path d="M3 12h6"/><path d="M15 12h6"/>',
         incoming: '<path d="M17 7 7 17"/><path d="M17 17H7V7"/>',
         discard: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
@@ -256,6 +265,7 @@
       let data = null
       let lastJson = ''
       let cloning = false
+      let onlyChanged = false       // filter: hide clean repositories
 
       function showError(message) {
         const close = ib('close', 'Dismiss', () => { $('error').hidden = true })
@@ -727,18 +737,48 @@
         const key = `${repo.path}|${staged}|${f.path}`
         if (diffs.has(key)) { diffs.delete(key); slot.replaceChildren(); return }
         try {
-          const { text } = await plugin.request('scm.diff', { repo: repo.path, path: f.path, staged, untracked: !!f.untracked })
-          diffs.set(key, text || '(no textual changes)')
-          slot.replaceChildren(diffView(diffs.get(key)))
+          const params = { repo: repo.path, path: f.path, staged, untracked: !!f.untracked }
+          const { text } = await plugin.request('scm.diff', params)
+          diffs.set(key, { text: text || '(no textual changes)', params })
+          slot.replaceChildren(diffView(diffs.get(key).text, repo, f, staged))
         } catch (e) {
           showError(e.message || String(e))
         }
       }
-      function diffView(text) {
+      // Same split as the worker's splitHunks: the worker finds a hunk by its exact text.
+      function splitHunks(diff) {
+        const lines = diff.split('\n')
+        const start = lines.findIndex((l) => l.startsWith('@@'))
+        if (start < 0) return { header: lines, hunks: [] }
+        const hunks = []
+        for (const l of lines.slice(start)) {
+          if (l.startsWith('@@')) hunks.push([l])
+          else hunks[hunks.length - 1].push(l)
+        }
+        for (const h of hunks) while (h.length > 1 && h[h.length - 1] === '') h.pop()
+        return { header: lines.slice(0, start), hunks }
+      }
+      // Tracked files get Stage / Unstage / Discard buttons on each hunk, like VS Code's gutter actions.
+      function diffView(text, repo, f, staged) {
         const pre = el('pre', { className: 'diff' })
-        for (const line of text.split('\n')) {
-          const cls = line.startsWith('@@') ? 'hunk' : line.startsWith('+') && !line.startsWith('+++') ? 'add' : line.startsWith('-') && !line.startsWith('---') ? 'del-l' : ''
-          pre.append(el('span', { className: cls, textContent: line + '\n' }))
+        const line = (l) => {
+          const cls = l.startsWith('+') && !l.startsWith('+++') ? 'add' : l.startsWith('-') && !l.startsWith('---') ? 'del-l' : ''
+          pre.append(el('span', { className: cls, textContent: l + '\n' }))
+        }
+        const { header, hunks } = splitHunks(text)
+        header.forEach(line)
+        const canAct = repo && f && !f.untracked && f.status !== '!' && !text.endsWith('(diff truncated)')
+        for (const h of hunks) {
+          const hunk = h.join('\n') + '\n'
+          const acts = canAct ? el('span', { className: 'hacts' }) : null
+          if (staged) acts && acts.append(ib('minus', 'Unstage Hunk', () => run(repo, 'hunk', { path: f.path, hunk, staged: true })))
+          else if (acts) {
+            acts.append(
+              ib('discard', 'Discard Hunk', async () => await confirm(`Discard this change in "${f.path}"? This can't be undone.`, 'Discard') && run(repo, 'hunk', { path: f.path, hunk, discard: true })),
+              ib('plus', 'Stage Hunk', () => run(repo, 'hunk', { path: f.path, hunk })))
+          }
+          pre.append(el('span', { className: 'hunk' }, acts, h[0] + '\n'))
+          h.slice(1).forEach(line)
         }
         return pre
       }
@@ -780,7 +820,7 @@
             f.path.slice(slash + 1), slash > 0 ? el('span', { className: 'dir', textContent: f.path.slice(0, slash) }) : null)
           const slot = el('div')
           const key = `${repo.path}|${staged}|${f.path}`
-          if (diffs.has(key)) slot.append(diffView(diffs.get(key)))
+          if (diffs.has(key)) slot.append(diffView(diffs.get(key).text, repo, f, staged))
           name.addEventListener('click', () => toggleDiff(repo, f, staged, slot))
           name.addEventListener('keydown', (e) => { if (e.key === 'Enter') toggleDiff(repo, f, staged, slot) })
           const fa = el('span', { className: 'acts' })
@@ -929,6 +969,7 @@
         const local = ws && !ws.remote
         $('topTools').replaceChildren(
           local ? ib('clone', 'Clone Repository…', clone, null, cloning ? 'spin' : '') : '',
+          ib('filter', onlyChanged ? 'Show All Repositories' : 'Show Only Repositories With Changes', () => { onlyChanged = !onlyChanged; render() }, null, onlyChanged ? 'on' : ''),
           ib('collapse', 'Collapse All Repositories', () => { for (const r of (data && data.repos) || []) closed.add(r.path); render() }),
           ib('refresh', 'Refresh', () => { $('error').hidden = true; refresh(true) })
         )
@@ -939,16 +980,36 @@
         const caret = focusRepo ? [active.selectionStart, active.selectionEnd] : null
 
         const list = $('repos')
+        $('filterRow').hidden = !data || data.repos.length < 2
         if (data && local && !data.repos.length) {
           list.replaceChildren(el('div', { className: 'note', textContent: 'No Git repositories found here. Clone one with the download button, or raise "Repository scan depth" in the plugin settings if they sit deeper.' }))
         } else {
-          list.replaceChildren(...((data && data.repos) || []).map(repoView))
+          const q = $('filter').value.trim().toLowerCase()
+          const repos = ((data && data.repos) || []).filter((r) =>
+            (!q || rel(r.path).toLowerCase().includes(q) || (r.branch || '').toLowerCase().includes(q)) &&
+            (!onlyChanged || r.error || r.staged.length + r.changes.length + r.conflicts.length || r.ahead || r.behind || r.state))
+          list.replaceChildren(...repos.map(repoView))
+          if (data && data.repos.length && !repos.length) list.append(el('div', { className: 'note', textContent: onlyChanged && !q ? 'No repository has changes.' : 'No repository matches the filter.' }))
         }
         if (focusRepo) {
           const box = [...list.querySelectorAll('details.repo')].find((d) => d.dataset.repo === focusRepo)
           const ta = box && box.querySelector('textarea')
           if (ta && !ta.disabled) { ta.focus(); ta.setSelectionRange(caret[0], caret[1]) }
         }
+      }
+
+      // Open diffs stay open across changes (so hunks can be staged one after another); a diff with
+      // nothing left, e.g. after its last hunk was staged, closes.
+      async function reloadDiffs() {
+        await Promise.all([...diffs].map(async ([key, d]) => {
+          try {
+            const { text } = await plugin.request('scm.diff', d.params)
+            if (text) d.text = text
+            else diffs.delete(key)
+          } catch {
+            diffs.delete(key)
+          }
+        }))
       }
 
       let loading = false
@@ -964,7 +1025,7 @@
           next.repos = next.repos.map((r) => (r.stale ? prev.get(r.path) : r)).filter(Boolean)
           const json = JSON.stringify(next)
           if (!force && json === lastJson) return
-          if (json !== lastJson) { diffs.clear(); logs.clear() }
+          if (json !== lastJson) { logs.clear(); await reloadDiffs() }
           lastJson = json
           data = next
           render()
@@ -975,6 +1036,7 @@
         }
       }
 
+      $('filter').addEventListener('input', render)
       render()
       // Agents change files in the background: re-check every few seconds while visible.
       setInterval(() => { if (!document.hidden && !busyRepos.size && !menuEl && !document.querySelector('.qp')) refresh(false) }, 5000)

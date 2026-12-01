@@ -24,7 +24,7 @@ function fail(code, message) {
 }
 const exists = (p) => access(p).then(() => true, () => false)
 
-export function git(cwd, args, { timeoutMs = 30_000 } = {}) {
+export function git(cwd, args, { timeoutMs = 30_000, input } = {}) {
   const env = {
     ...process.env,
     GIT_TERMINAL_PROMPT: '0', // fail instead of hanging on a credential prompt nobody can see
@@ -42,6 +42,8 @@ export function git(cwd, args, { timeoutMs = 30_000 } = {}) {
       reject(error)
       return
     }
+    child.stdin.on('error', () => {}) // git may exit before reading it all
+    child.stdin.end(input)
     let stdout = ''
     let stderr = ''
     const timer = setTimeout(() => child.kill(), timeoutMs)
@@ -133,6 +135,20 @@ export function parseLog(out) {
 
 // A clone URL or path git may fetch from: no options, no whitespace, no
 // command-running transports.
+// Splits `git diff` output for one file into its header and hunks, each hunk ending in a newline.
+export function splitHunks(diff) {
+  const lines = diff.split('\n')
+  const start = lines.findIndex((l) => l.startsWith('@@'))
+  if (start < 0) return { header: '', hunks: [] }
+  const hunks = []
+  for (const l of lines.slice(start)) {
+    if (l.startsWith('@@')) hunks.push([l])
+    else hunks[hunks.length - 1].push(l)
+  }
+  for (const h of hunks) while (h.length > 1 && h[h.length - 1] === '') h.pop()
+  return { header: lines.slice(0, start).join('\n') + '\n', hunks: hunks.map((h) => h.join('\n') + '\n') }
+}
+
 export function checkUrl(url) {
   if (typeof url !== 'string') return false
   return url.length > 0 && url.length <= 2000 && !url.startsWith('-') && !/[\s\0]/.test(url) && !/^(ext|fd)::/i.test(url)
@@ -342,6 +358,18 @@ export default function activate(orca) {
         }
       }
     },
+    // One hunk, named by its exact text so a diff that changed since the panel showed it is refused.
+    // Unstaged hunks are staged or discarded; staged hunks are unstaged.
+    hunk: async ({ path: file, hunk, staged = false, discard = false }, run, repo) => {
+      checkPaths(repo, [file])
+      if (typeof hunk !== 'string' || !hunk.startsWith('@@')) throw fail('invalid_params', 'Bad hunk.')
+      if (staged && discard) throw fail('invalid_params', 'Unstage the hunk before discarding it.')
+      const { stdout } = await run(['diff', '--no-color', '--no-ext-diff', ...(staged ? ['--cached'] : []), '--', file])
+      const { header, hunks } = splitHunks(stdout)
+      if (!hunks.includes(hunk)) throw fail('conflict', 'This change moved on since it was shown. Open the diff again.')
+      const args = ['apply', '--whitespace=nowarn', ...(discard ? [] : ['--cached']), ...(staged || discard ? ['-R'] : []), '-']
+      await run(args, undefined, header + hunk)
+    },
     discardAll: async (p, run, repo) => {
       if ((await git(repo, ['diff', '--quiet'])).code === 1) await run(['restore', '--worktree', '--', '.'])
       await run(['clean', '-f', '-d', '-q']) // nested repositories are kept (no -ff)
@@ -450,7 +478,7 @@ export default function activate(orca) {
     checkPaths(repo, [file])
     const args = untracked
       ? ['diff', '--no-color', '--no-index', '--', process.platform === 'win32' ? 'NUL' : '/dev/null', file]
-      : ['diff', '--no-color', ...(staged ? ['--cached'] : []), '--', file]
+      : ['diff', '--no-color', '--no-ext-diff', ...(staged ? ['--cached'] : []), '--', file]
     const { code, stdout, stderr } = await git(repo, args)
     if (code > 1) throw fail('action_failed', stderr.trim() || `git diff exited with ${code}`)
     return { text: stdout.length > MAX_DIFF ? stdout.slice(0, MAX_DIFF) + '\n… (diff truncated)' : stdout }
@@ -478,8 +506,8 @@ export default function activate(orca) {
     if (!fn) throw fail('invalid_params', `Unknown action "${action}"`)
     if (busy.has(repo)) throw fail('conflict', 'Another Git command is still running in this repository.')
     busy.add(repo)
-    const run = async (args, timeoutMs) => {
-      const r = await git(repo, args, { timeoutMs })
+    const run = async (args, timeoutMs, input) => {
+      const r = await git(repo, args, { timeoutMs, input })
       record(repo, args, r)
       if (r.code !== 0) throw fail('action_failed', (r.stderr || r.stdout).trim().split('\n').slice(-4).join('\n') || `git ${args[0]} failed (${r.code})`)
       return r
