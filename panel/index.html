@@ -233,6 +233,7 @@
         plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
         minus: '<path d="M5 12h14"/>',
         file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+        ignore: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
         filter: '<path d="M22 3H2l8 9.46V19l4 2v-8.54L22 3z"/>',
         current: '<circle cx="12" cy="12" r="3"/><path d="M3 12h6"/><path d="M15 12h6"/>',
         incoming: '<path d="M17 7 7 17"/><path d="M17 17H7V7"/>',
@@ -744,6 +745,16 @@
 
       // ---------- rendering ----------
 
+      async function ignoreFile(repo, f) {
+        const slash = f.path.lastIndexOf('/')
+        const base = f.path.slice(slash + 1)
+        const dot = base.lastIndexOf('.')
+        const items = [{ label: `/${f.path}`, description: 'this file', value: `/${f.path}` }]
+        if (dot > 0) items.push({ label: `*${base.slice(dot)}`, description: `every ${base.slice(dot)} file`, value: `*${base.slice(dot)}` })
+        if (slash > 0) items.push({ label: `/${f.path.slice(0, slash)}/`, description: 'this folder', value: `/${f.path.slice(0, slash)}/` })
+        const pattern = await quickPick({ title: 'Add to .gitignore', placeholder: 'What should Git ignore?', items })
+        if (pattern) run(repo, 'ignore', { pattern })
+      }
       async function openFile(repo, f) {
         try {
           await plugin.request('scm.open', { repo: repo.path, path: f.path })
@@ -844,6 +855,7 @@
           name.addEventListener('keydown', (e) => { if (e.key === 'Enter') toggleDiff(repo, f, staged, slot) })
           const fa = el('span', { className: 'acts' })
           if (f.status !== 'D') fa.append(ib('file', 'Open File', () => openFile(repo, f)))
+          if (f.untracked) fa.append(ib('ignore', 'Add to .gitignore…', () => ignoreFile(repo, f)))
           if (staged) fa.append(ib('minus', 'Unstage Changes', () => run(repo, 'unstage', { paths: [f.path] })))
           else {
             if (kind === 'conflicts') {

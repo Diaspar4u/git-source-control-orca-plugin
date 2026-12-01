@@ -4,7 +4,7 @@
 // never a shell. The panel only names an action, a repository from the last scan,
 // repository-relative paths and names that are checked against git itself.
 import { spawn } from 'node:child_process'
-import { access, readdir, realpath } from 'node:fs/promises'
+import { access, appendFile, lstat, readFile, readdir, realpath } from 'node:fs/promises'
 import path from 'node:path'
 
 const SKIP_DIRS = new Set([
@@ -393,6 +393,19 @@ export default function activate(orca) {
       if (!hunks.includes(hunk)) throw fail('conflict', 'This change moved on since it was shown. Open the diff again.')
       const args = ['apply', '--whitespace=nowarn', ...(discard ? [] : ['--cached']), ...(staged || discard ? ['-R'] : []), '-']
       await run(args, undefined, header + hunk)
+    },
+    // Adds one pattern (e.g. "/build/out.log" or "*.log") to the repository's top .gitignore.
+    ignore: async ({ pattern }, run, repo) => {
+      if (typeof pattern !== 'string' || !pattern.trim() || pattern.length > 500 || /[\r\n\0]/.test(pattern) || /^[#!]/.test(pattern)) {
+        throw fail('invalid_params', 'Invalid .gitignore pattern.')
+      }
+      const file = path.join(repo, '.gitignore')
+      const st = await lstat(file).catch(() => null)
+      if (st && !st.isFile()) throw fail('action_failed', '.gitignore is not a regular file.')
+      const current = st ? await readFile(file, 'utf8') : ''
+      if (current.split(/\r?\n/).includes(pattern)) return
+      await appendFile(file, `${current && !current.endsWith('\n') ? '\n' : ''}${pattern}\n`)
+      output.push({ at: Date.now(), repo, cmd: `append "${pattern}" to .gitignore`, code: 0, text: '' })
     },
     discardAll: async (p, run, repo) => {
       if ((await git(repo, ['diff', '--quiet'])).code === 1) await run(['restore', '--worktree', '--', '.'])
