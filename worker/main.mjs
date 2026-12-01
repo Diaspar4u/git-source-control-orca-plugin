@@ -194,6 +194,7 @@ export function safeRelPath(repo, p) {
 export default function activate(orca) {
   let knownRepos = new Set()
   let root = null // the focused local folder, for Clone
+  let workspaceId = null // ...and its Orca id, for editor.open
   const busy = new Set()
   const output = [] // every command we ran, for "Show Git Output"
 
@@ -219,7 +220,7 @@ export default function activate(orca) {
       workspaces.find((w) => ctx.workspaceId && w.id === ctx.workspaceId) ??
       workspaces.find((w) => w.name === ctx.displayName && w.branch === ctx.branch)
     if (!row) return { name: ctx.displayName, path: null, remote: false }
-    return { name: row.name, kind: row.kind, path: row.path, remote: row.hostId != null && row.hostId !== 'local' }
+    return { id: row.id, name: row.name, kind: row.kind, path: row.path, remote: row.hostId != null && row.hostId !== 'local' }
   }
 
   // 'merge' or 'rebase' while one is stopped (usually on conflicts), else null.
@@ -256,12 +257,13 @@ export default function activate(orca) {
     const workspace = await focusedWorkspace().catch(() => null)
     if (!workspace?.path || workspace.remote) {
       knownRepos = new Set()
-      root = null
+      root = workspaceId = null
       return { workspace, repos: [] }
     }
     const { scanDepth = 3 } = await readSettings()
     const depth = Math.max(0, Math.min(8, Number(scanDepth) || 0))
     root = await realpath(workspace.path).catch(() => workspace.path)
+    workspaceId = workspace.id ?? null
     const found = await findRepos(root, depth)
     knownRepos = new Set(found)
     const skipped = new Set(Array.isArray(skip) ? skip : [])
@@ -482,6 +484,16 @@ export default function activate(orca) {
     const { code, stdout, stderr } = await git(repo, args)
     if (code > 1) throw fail('action_failed', stderr.trim() || `git diff exited with ${code}`)
     return { text: stdout.length > MAX_DIFF ? stdout.slice(0, MAX_DIFF) + '\n… (diff truncated)' : stdout }
+  })
+
+  // Opens a changed file in an Orca editor tab (needs workspace:write); paths are workspace-relative.
+  orca.panels.handle('scm.open', async ({ repo, path: file } = {}) => {
+    checkRepo(repo)
+    checkPaths(repo, [file])
+    if (!workspaceId) throw fail('unavailable', 'Orca cannot tell which workspace this folder is.')
+    const rel = path.relative(root, path.join(repo, file))
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) throw fail('invalid_params', 'Bad file path.')
+    return orca.host.call('editor.open', { workspaceId, path: rel.split(path.sep).join('/') })
   })
 
   orca.panels.handle('scm.log', async ({ repo, limit = 50 } = {}) => {

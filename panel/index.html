@@ -223,6 +223,7 @@
         publish: '<path d="M12 13v8"/><path d="M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2"/><path d="m8 17 4-4 4 4"/>',
         plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
         minus: '<path d="M5 12h14"/>',
+        file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
         filter: '<path d="M22 3H2l8 9.46V19l4 2v-8.54L22 3z"/>',
         current: '<circle cx="12" cy="12" r="3"/><path d="M3 12h6"/><path d="M15 12h6"/>',
         incoming: '<path d="M17 7 7 17"/><path d="M17 17H7V7"/>',
@@ -733,6 +734,14 @@
 
       // ---------- rendering ----------
 
+      async function openFile(repo, f) {
+        try {
+          await plugin.request('scm.open', { repo: repo.path, path: f.path })
+        } catch (e) {
+          showError(e.message || String(e))
+        }
+      }
+
       async function toggleDiff(repo, f, staged, slot) {
         const key = `${repo.path}|${staged}|${f.path}`
         if (diffs.has(key)) { diffs.delete(key); slot.replaceChildren(); return }
@@ -824,6 +833,7 @@
           name.addEventListener('click', () => toggleDiff(repo, f, staged, slot))
           name.addEventListener('keydown', (e) => { if (e.key === 'Enter') toggleDiff(repo, f, staged, slot) })
           const fa = el('span', { className: 'acts' })
+          if (f.status !== 'D') fa.append(ib('file', 'Open File', () => openFile(repo, f)))
           if (staged) fa.append(ib('minus', 'Unstage Changes', () => run(repo, 'unstage', { paths: [f.path] })))
           else {
             if (kind === 'conflicts') {

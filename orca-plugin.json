@@ -7,7 +7,7 @@
   "description": "VS Code-style Source Control for folder workspaces with many Git repositories: see every repository inside the opened folder with its branch and changes, then stage, unstage, discard, commit, fetch, pull and push each one from Orca's sidebar.",
   "license": "MIT",
   "engines": {
-    "orca": ">=1.4.247"
+    "orca": ">=1.4.248"
   },
   "pluginApi": 1,
   "main": "worker/main.mjs",
@@ -33,6 +33,9 @@
   "capabilities": [
     {
       "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
     },
     {
       "kind": "settings:own"

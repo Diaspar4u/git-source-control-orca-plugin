@@ -57,10 +57,11 @@ test('finds nested repos and runs actions end to end', async () => {
     log() {},
     panels: { handle: (name, fn) => { handlers[name] = fn }, post() {} },
     host: {
-      async call(method) {
+      async call(method, params) {
         if (method === 'workspace.readContext') return { workspaceId: 'w', displayName: 'mono', branch: '' }
         if (method === 'workspace.list') return { workspaces: [{ id: 'w', kind: 'folder', name: 'mono', path: root, branch: null, hostId: null }] }
         if (method === 'settings.get') return { settings: { scanDepth: 3 } }
+        if (method === 'editor.open') return { opened: params }
       }
     }
   })
@@ -197,6 +198,9 @@ test('finds nested repos and runs actions end to end', async () => {
   await run('discardAll')
   st = await repoOf('api')
   assert.equal(st.changes.length, 0)
+
+  assert.deepEqual((await handlers['scm.open']({ repo: api, path: 'x.txt' })).opened, { workspaceId: 'w', path: 'api/x.txt' })
+  await assert.rejects(handlers['scm.open']({ repo: api, path: '../apps/web/x' }), /Bad file path/)
 
   const out = (await handlers['scm.output']()).entries
   assert.ok(out.some((e) => e.cmd === 'git stash clear'))
