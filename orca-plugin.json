@@ -4,8 +4,45 @@
   "id": "git-source-control",
   "name": "Git Source Control",
   "version": "0.1.0",
-  "description": "VS Code-style Source Control for folder workspaces with many Git repositories: see every repository inside the opened folder with its branch and changes, then stage, unstage, discard, commit, fetch, pull and push each one from Orca's sidebar.",
+  "description": "VS Code-style Source Control for folders with many Git repositories: every repository's branch, changes and diff in Orca's sidebar, with commit, stage by hunk, sync, branches, stash, tags, history, blame and conflict resolution.",
   "license": "MIT",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Git Source Control: every Git repository in your folder, right in Orca's sidebar, next to the panel with a diff open"
+  },
+  "screenshots": [
+    {
+      "path": "assets/screenshots/1-repositories.png",
+      "alt": "Three repositories in one folder: api open with staged and unstaged changes and a diff with per-hunk Stage and Discard buttons",
+      "caption": "Every repository in the folder, each with its own commit box",
+      "theme": "dark"
+    },
+    {
+      "path": "assets/screenshots/2-menu.png",
+      "alt": "The repository ⋯ menu opened on its Branch submenu: merge, rebase, create, rename, delete and publish branch",
+      "caption": "Branches, stash, tags and remotes from the ⋯ menu",
+      "theme": "dark"
+    },
+    {
+      "path": "assets/screenshots/3-history.png",
+      "alt": "Commit history with one commit opened: its message, author, changed files and the diff of one file",
+      "caption": "Commit history with details, diffs and commit actions",
+      "theme": "dark"
+    },
+    {
+      "path": "assets/screenshots/4-blame.png",
+      "alt": "Blame of a Go file: each block of lines shows its commit, date and author; uncommitted lines are marked",
+      "caption": "Blame and file history from a file's right-click menu",
+      "theme": "dark"
+    },
+    {
+      "path": "assets/screenshots/5-agents.png",
+      "alt": "A commit message written by an agent in the commit box, two selected files, and one agent working in the top line",
+      "caption": "Let an agent write the commit message, then review it",
+      "theme": "dark"
+    }
+  ],
   "engines": {
     "orca": ">=1.4.248"
   },
