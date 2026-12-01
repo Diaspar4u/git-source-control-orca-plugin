@@ -457,7 +457,7 @@ test('auto fetch is opt-in and picks up remote commits', async () => {
   assert.equal(launched.agent, 'claude')
   const call = agentCalls.at(-1)
   assert.equal(call.workspaceId, 'w')
-  const file = /write only the message to this file and nothing else: (.+)/i.exec(call.prompt)[1]
+  const { messageFile: file } = JSON.parse(call.prompt.split('\n').at(-1))
   assert.ok(file.startsWith(path.join(repo, '.git')))
   assert.equal((await handlers['scm.readMessage']({ repo })).message, null)
   await writeFile(file, 'feat: add b\n\nbody\n')

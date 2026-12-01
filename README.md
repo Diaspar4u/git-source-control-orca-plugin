@@ -1,5 +1,10 @@
 # Git Source Control for Orca
 
+Andrey's fork of [rekanara/git-source-control-orca-plugin](https://github.com/rekanara/git-source-control-orca-plugin),
+based on upstream commit `8354a93f49e7914b0e8a6534f2a616fce5a4c206`.
+This candidate preserves the existing per-hunk staging UI and fixes audited filename, path,
+Git-inspection and commit-message handling issues. It has not yet been installed or accepted in a live Orca session.
+
 VS Code-style **Source Control** for Orca folder workspaces that hold more than one Git repository.
 Open a folder in Orca and the **Repositories** panel lists every Git repository inside it, laid out
 like VS Code's Source Control view: one row per repository with its branch, sync button, Commit,
@@ -19,8 +24,10 @@ Refresh and a `⋯` menu, then the commit message box and the Staged Changes / C
   .gitignore (untracked files), Stage, Unstage and Discard. ⌘/Ctrl+click and Shift+click select
   several files, and the row buttons then act on all of them (Esc clears the selection).
   Right-click a file for File History, Blame and Copy Relative Path.
-- **Hunks:** each hunk in a diff has its own Stage / Discard (or Unstage) buttons, and the diff stays
-  open as you go.
+- **Hunks:** each hunk in a tracked file's diff has its own Stage / Discard (or Unstage) buttons,
+  and the diff stays open as you go. Only that section changes in the index; the other sections
+  stay unstaged. Arbitrary line selection within a hunk and partial staging of untracked files
+  are not currently supported.
 - **Conflicts:** Merge Changes get their own group, where each file (or the whole group) can be
   settled with *Accept Current* or *Accept Incoming*, which takes that side's whole file and stages
   it. A banner shows while a merge, rebase, cherry-pick or revert is stopped, with *Abort*, and
@@ -86,6 +93,19 @@ when you expand them. When an agent in this workspace stops working, the panel r
 
 ## Safety
 
+The fork treats selected filenames as literal Git pathspecs, rejects directory-symlink traversal
+outside the repository, disables fsmonitor callbacks and external/textconv diff programs during
+inspection, and rejects credential-bearing HTTP URLs and custom Git helper transports. URL
+credentials are redacted from the command-output view. The AI helper receives paths as JSON data
+rather than interpolated shell examples; message reads require an outstanding generation request
+and reject symlinks, hardlinks and oversized files.
+
+This is still a full-access Node worker, not a sandbox. Git filters, ordinary hooks and credential
+helpers remain normal Git execution boundaries where applicable. Use trusted local Git metadata;
+do not open repositories carrying an untrusted `.git` directory. A coding agent's prompt is not
+an enforced filesystem permission boundary. Adopt an exact reviewed commit of this fork rather
+than a moving upstream version or branch, and review changes before updating it.
+
 The worker runs `git` with fixed argument lists through `spawn`, never a shell. The panel can only
 name an action, a repository found in the last scan, paths inside that repository, and branch, tag,
 remote, stash and commit names that are checked with git (`check-ref-format`, `show-ref`,
@@ -98,7 +118,7 @@ still matches the current diff. Workspaces on SSH or remote hosts are not suppor
 ## Develop
 
 ```sh
-node --test worker/main.test.mjs
+node --test worker/*.test.mjs
 orca plugin validate .
 orca plugin dev load .        # rerun with the --approve <fingerprint> it prints
 orca plugin dev request . scm.status
