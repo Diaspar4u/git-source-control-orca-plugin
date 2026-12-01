@@ -49,6 +49,69 @@
         "description": "Fetch every repository that has a remote this often while the panel is open, so incoming commits show up. 0 turns it off.",
         "type": "number",
         "default": 0
+      },
+      {
+        "key": "commitAgent",
+        "title": "Agent for commit messages",
+        "description": "The agent that writes a commit message when you choose Generate Commit Message. It opens in a new terminal of this workspace.",
+        "type": "string",
+        "enum": [
+          "claude",
+          "codex",
+          "gemini",
+          "opencode",
+          "cursor",
+          "copilot",
+          "droid",
+          "kiro",
+          "qwen-code",
+          "kimi",
+          "pi",
+          "grok",
+          "devin",
+          "hermes",
+          "antigravity",
+          "codebuddy",
+          "qoder",
+          "qoder-cn",
+          "opencode2",
+          "mimo-code",
+          "omp",
+          "prime-agent",
+          "muse",
+          "zcode",
+          "dsh",
+          "jcode"
+        ],
+        "enumLabels": [
+          "Claude Code",
+          "Codex",
+          "Gemini CLI",
+          "OpenCode",
+          "Cursor CLI",
+          "GitHub Copilot CLI",
+          "Droid",
+          "Kiro",
+          "Qwen Code",
+          "Kimi",
+          "Pi",
+          "Grok",
+          "Devin",
+          "Hermes Agent",
+          "Antigravity",
+          "CodeBuddy",
+          "Qoder",
+          "Qoder (CN)",
+          "OpenCode 2",
+          "MiMo Code",
+          "oh-my-pi",
+          "Prime Agent",
+          "Muse",
+          "ZCode",
+          "dsh",
+          "jcode"
+        ],
+        "default": "claude"
       }
     ]
   },
@@ -61,6 +124,9 @@
     },
     {
       "kind": "agent:read"
+    },
+    {
+      "kind": "agent:launch"
     },
     {
       "kind": "settings:own"

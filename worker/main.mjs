@@ -4,7 +4,7 @@
 // never a shell. The panel only names an action, a repository from the last scan,
 // repository-relative paths and names that are checked against git itself.
 import { spawn } from 'node:child_process'
-import { access, appendFile, lstat, readFile, readdir, realpath } from 'node:fs/promises'
+import { access, appendFile, lstat, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 
 const SKIP_DIRS = new Set([
@@ -664,6 +664,43 @@ export default function activate(orca) {
   })
 
   // The branch's last commits, or with `path` that file's history (following renames).
+  // ---------- commit message from an agent ----------
+  // The agent (setting "commitAgent", needs agent:launch) starts in a new terminal of this workspace and
+  // writes only a message file inside .git; the panel polls scm.readMessage and fills the commit box,
+  // so the person still reviews and commits.
+  async function messageFile(repo) {
+    const r = await git(repo, ['rev-parse', '--git-path', 'ORCA_COMMIT_MSG'])
+    if (r.code !== 0) throw fail('action_failed', 'Not a Git repository.')
+    return path.resolve(repo, r.stdout.trim())
+  }
+  orca.panels.handle('scm.generateMessage', async ({ repo } = {}) => {
+    checkRepo(repo)
+    if (!workspaceId) throw fail('unavailable', 'Orca cannot tell which workspace this folder is.')
+    const file = await messageFile(repo)
+    await rm(file, { force: true })
+    const { commitAgent } = await readSettings()
+    const agent = typeof commitAgent === 'string' && /^[a-z0-9-]{1,40}$/.test(commitAgent) ? commitAgent : 'claude'
+    const prompt = [
+      `Write a Git commit message for the repository at ${repo}.`,
+      `Describe the staged changes (git -C "${repo}" diff --cached). If nothing is staged, describe all uncommitted changes (git -C "${repo}" status and git -C "${repo}" diff).`,
+      `Match the style of the recent subjects (git -C "${repo}" log -n 15 --format=%s): a short subject line, then a blank line and a brief body only if it helps.`,
+      `Write only the message to this file and nothing else: ${file}`,
+      'Do not commit, stage, push or change any other file. Stop once the file is written.'
+    ].join('\n')
+    await orca.host.call('agent.launch', { workspaceId, agent, prompt })
+    return { agent }
+  })
+  // The message once the agent has written it (left alone for a second, so it is complete); then removed.
+  orca.panels.handle('scm.readMessage', async ({ repo } = {}) => {
+    checkRepo(repo)
+    const file = await messageFile(repo)
+    const st = await stat(file).catch(() => null)
+    if (!st || !st.isFile() || Date.now() - st.mtimeMs < 1000) return { message: null }
+    const text = (await readFile(file, 'utf8')).trim().slice(0, 20_000)
+    await rm(file, { force: true })
+    return { message: text || null }
+  })
+
   orca.panels.handle('scm.log', async ({ repo, limit = 50, path: file } = {}) => {
     checkRepo(repo)
     if (file != null) checkPaths(repo, [file])

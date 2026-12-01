@@ -384,3 +384,85 @@ test('commit details, commit actions, file history and .gitignore', async () => 
   await assert.rejects(run('ignore', { pattern: 'a\nb' }), /Invalid/)
   await assert.rejects(run('ignore', { pattern: '!keep' }), /Invalid/)
 })
+
+test('auto fetch is opt-in and picks up remote commits', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'scm-')))
+  const bare = path.join(root, 'remote.git')
+  const repo = path.join(root, 'ws', 'r')
+  const other = path.join(root, 'other')
+  await git(root, ['init', '-q', '--bare', '-b', 'main', bare])
+  for (const dir of [repo, other]) {
+    await git(root, ['clone', '-q', bare, dir])
+    await git(dir, ['config', 'user.email', 't@example.com'])
+    await git(dir, ['config', 'user.name', 'T'])
+  }
+  await writeFile(path.join(other, 'a.txt'), 'a\n')
+  await git(other, ['add', '.'])
+  await git(other, ['commit', '-qm', 'a'])
+  await git(other, ['push', '-q', 'origin', 'main'])
+  await git(repo, ['pull', '-q', 'origin', 'main'])
+  await git(repo, ['branch', '-q', '--set-upstream-to', 'origin/main'])
+
+  let minutes = 0
+  const handlers = {}
+  const commands = {}
+  const bar = []
+  const agentCalls = []
+  activate({
+    log() {},
+    panels: { handle: (name, fn) => { handlers[name] = fn }, post() {} },
+    commands: { register: (id, fn) => { commands[id] = fn } },
+    host: {
+      async call(method, params) {
+        if (method === 'statusBar.update') return bar.push(params)
+        if (method === 'agent.launch') return agentCalls.push(params)
+        if (method === 'workspace.readContext') return { workspaceId: 'w', displayName: 'ws', branch: '' }
+        if (method === 'workspace.list') return { workspaces: [{ id: 'w', kind: 'folder', name: 'ws', path: path.join(root, 'ws'), branch: null, hostId: null }] }
+        if (method === 'settings.get') return { settings: { autoFetchMinutes: minutes } }
+      }
+    }
+  })
+  const status = async () => (await handlers['scm.status']()).repos[0]
+  const settle = async () => {
+    for (let i = 0; i < 50 && (await handlers['scm.output']()).entries.every((e) => !e.cmd.startsWith('git fetch')); i++) await new Promise((r) => setTimeout(r, 50))
+  }
+
+  await writeFile(path.join(other, 'b.txt'), 'b\n')
+  await git(other, ['add', '.'])
+  await git(other, ['commit', '-qm', 'b'])
+  await git(other, ['push', '-q', 'origin', 'main'])
+
+  await status()
+  await new Promise((r) => setTimeout(r, 200))
+  assert.equal((await status()).behind, 0) // off by default
+  minutes = 5
+  await status()
+  await settle()
+  assert.equal((await status()).behind, 1)
+  assert.equal((await handlers['scm.output']()).entries.filter((e) => e.cmd.startsWith('git fetch')).length, 1) // once per interval
+
+  // Status bar: one repository shows its branch, changes and sync counts; unchanged text isn't resent.
+  assert.equal(bar.at(-1).text, 'main 1↓ 0↑')
+  const sent = bar.length
+  await status()
+  assert.equal(bar.length, sent)
+  await writeFile(path.join(repo, 'new.txt'), 'n\n')
+  await status()
+  assert.equal(bar.at(-1).text, 'main · 1 1↓ 0↑')
+  assert.equal(bar.at(-1).visible, true)
+  assert.match(await commands['scm.summary'](), /^r {2}main {2}1 changed, 1↓ 0↑$/)
+
+  // Commit message from an agent: launch with the file path in the prompt, then read it back once.
+  const launched = await handlers['scm.generateMessage']({ repo })
+  assert.equal(launched.agent, 'claude')
+  const call = agentCalls.at(-1)
+  assert.equal(call.workspaceId, 'w')
+  const file = /write only the message to this file and nothing else: (.+)/i.exec(call.prompt)[1]
+  assert.ok(file.startsWith(path.join(repo, '.git')))
+  assert.equal((await handlers['scm.readMessage']({ repo })).message, null)
+  await writeFile(file, 'feat: add b\n\nbody\n')
+  const { utimes } = await import('node:fs/promises')
+  await utimes(file, new Date(Date.now() - 5000), new Date(Date.now() - 5000))
+  assert.equal((await handlers['scm.readMessage']({ repo })).message, 'feat: add b\n\nbody')
+  assert.equal((await handlers['scm.readMessage']({ repo })).message, null) // removed after reading
+})

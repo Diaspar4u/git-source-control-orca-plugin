@@ -109,6 +109,9 @@
         border-radius: var(--radius);
         padding: 5px 8px;
       }
+      .msgbox { position: relative; }
+      .msgbox textarea { padding-right: 28px; }
+      .msgbox .ib.gen { position: absolute; top: 3px; right: 3px; }
       .commitrow { display: flex; margin: 6px 0 6px; }
       .commitrow button { background: var(--accent); color: var(--accent-fg); border: 0; padding: 4px 8px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 13px; }
       .commitrow button:hover:not(:disabled) { filter: brightness(1.1); }
@@ -240,6 +243,7 @@
         minus: '<path d="M5 12h14"/>',
         file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
         ignore: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
+        sparkle: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15v4"/><path d="M17 17h4"/>',
         filter: '<path d="M22 3H2l8 9.46V19l4 2v-8.54L22 3z"/>',
         current: '<circle cx="12" cy="12" r="3"/><path d="M3 12h6"/><path d="M15 12h6"/>',
         incoming: '<path d="M17 7 7 17"/><path d="M17 17H7V7"/>',
@@ -288,6 +292,7 @@
       let lastJson = ''
       let cloning = false
       let onlyChanged = false       // filter: hide clean repositories
+      const generating = new Map()  // repo -> agent writing its commit message
       const agents = new Map()      // agents in the focused workspace: terminal id or pane -> state
       const workingAgents = () => [...agents.values()].filter((s) => s === 'working').length
 
@@ -343,6 +348,38 @@
           messages.delete(repo.path)
           render()
         }
+      }
+      // An agent writes the message in its own terminal; we poll for it and fill the box for review.
+      async function generateMessage(repo) {
+        if (generating.has(repo.path)) { generating.delete(repo.path); return render() }
+        const total = repo.staged.length + repo.changes.length
+        if (!total) return showError('There are no changes to describe.')
+        let agent
+        try {
+          ({ agent } = await plugin.request('scm.generateMessage', { repo: repo.path }))
+        } catch (e) {
+          return showError(e.message || String(e))
+        }
+        generating.set(repo.path, agent)
+        render()
+        const until = Date.now() + 5 * 60_000
+        while (generating.has(repo.path)) {
+          await new Promise((r) => setTimeout(r, 2000))
+          if (!generating.has(repo.path)) break
+          if (Date.now() > until) {
+            generating.delete(repo.path)
+            showError(`${agent} didn't write a commit message within 5 minutes. Check its terminal.`)
+            break
+          }
+          try {
+            const { message } = await plugin.request('scm.readMessage', { repo: repo.path })
+            if (message) {
+              generating.delete(repo.path)
+              messages.set(repo.path, message)
+            }
+          } catch {}
+        }
+        render()
       }
       function focusMessage(repo) {
         const d = [...document.querySelectorAll('details.repo')].find((x) => x.dataset.repo === repo.path)
@@ -1158,7 +1195,10 @@
             el('button', { textContent: 'Abort', onclick: async () => await confirm(`Abort the ${repo.state}?`) && run(repo, `${act}Abort`) })))
         }
 
-        const box = el('textarea', { placeholder: `Message (⌘Enter to commit on "${branchLabel}")`, value: messages.get(repo.path) || '', rows: 1 })
+        const box = el('textarea', {
+          placeholder: generating.has(repo.path) ? `Waiting for ${generating.get(repo.path)} to write a message…` : `Message (⌘Enter to commit on "${branchLabel}")`,
+          value: messages.get(repo.path) || '', rows: 1
+        })
         const grow = () => { box.style.height = 'auto'; box.style.height = `${Math.min(200, Math.max(30, box.scrollHeight + 2))}px` }
         box.addEventListener('input', () => { messages.set(repo.path, box.value); grow() })
         box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); commit(repo) } })
@@ -1170,9 +1210,14 @@
           { label: 'Commit', run: () => commit(repo) },
           { label: 'Commit (Amend)', run: () => commit(repo, { amend: true }), disabled: !repo.oid },
           { label: 'Commit & Push', run: () => commit(repo, { then: 'push' }), disabled: !repo.remotes.length },
-          { label: 'Commit & Sync', run: () => commit(repo, { then: 'sync' }), disabled: !repo.remotes.length }
+          { label: 'Commit & Sync', run: () => commit(repo, { then: 'sync' }), disabled: !repo.remotes.length },
+          '-',
+          { label: 'Generate Commit Message with an Agent', run: () => generateMessage(repo) }
         ]))
-        body.append(box, el('div', { className: 'commitrow' }, mainBtn, moreBtn))
+        const gen = generating.has(repo.path)
+        body.append(el('div', { className: 'msgbox' }, box,
+          ib('sparkle', gen ? `Waiting for ${generating.get(repo.path)}… (click to stop waiting)` : 'Generate Commit Message with an Agent', () => generateMessage(repo), null, `gen${gen ? ' spin' : ''}`)),
+          el('div', { className: 'commitrow' }, mainBtn, moreBtn))
 
         body.append(
           fileGroup(repo, 'Merge Changes', repo.conflicts, 'conflicts') || '',
