@@ -1,0 +1,41 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "git-source-control",
+  "name": "Git Source Control",
+  "version": "0.1.0",
+  "description": "VS Code-style Source Control for folder workspaces with many Git repositories: see every repository inside the opened folder with its branch and changes, then stage, unstage, discard, commit, fetch, pull and push each one from Orca's sidebar.",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.247"
+  },
+  "pluginApi": 1,
+  "main": "worker/main.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "scm",
+        "title": "Repositories",
+        "icon": "branch",
+        "entry": "panel/index.html"
+      }
+    ],
+    "settings": [
+      {
+        "key": "scanDepth",
+        "title": "Repository scan depth",
+        "description": "How many folder levels below the opened folder to look for Git repositories (0-8). node_modules, build folders and hidden folders are skipped.",
+        "type": "number",
+        "default": 3
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}

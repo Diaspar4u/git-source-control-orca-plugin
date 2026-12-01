@@ -1,0 +1,208 @@
+// node --test worker/
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, writeFile, realpath } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import activate, { findRepos, git, parseStatus, safeRelPath } from './main.mjs'
+
+test('parseStatus', () => {
+  const out = [
+    '# branch.oid 1234567890abcdef',
+    '# branch.head main',
+    '# branch.upstream origin/main',
+    '# branch.ab +2 -1',
+    '1 M. N... 100644 100644 100644 aaa bbb src/a b.js',
+    '1 .M N... 100644 100644 100644 aaa aaa README.md',
+    '2 R. N... 100644 100644 100644 aaa aaa R100 new.txt',
+    'old.txt',
+    'u UU N... 100644 100644 100644 100644 a b c conflict.txt',
+    '? notes.md',
+    ''
+  ].join('\0')
+  const r = parseStatus(out)
+  assert.equal(r.branch, 'main')
+  assert.equal(r.upstream, 'origin/main')
+  assert.deepEqual([r.ahead, r.behind], [2, 1])
+  assert.deepEqual(r.staged, [{ path: 'src/a b.js', status: 'M' }, { path: 'new.txt', status: 'R', orig: 'old.txt' }])
+  assert.deepEqual(r.changes, [{ path: 'README.md', status: 'M' }, { path: 'notes.md', status: 'U', untracked: true }])
+  assert.deepEqual(r.conflicts, [{ path: 'conflict.txt', status: '!' }])
+})
+
+test('safeRelPath', () => {
+  assert.ok(safeRelPath('/r', 'a/b.txt'))
+  assert.ok(!safeRelPath('/r', '../x'))
+  assert.ok(!safeRelPath('/r', '/etc/passwd'))
+  assert.ok(!safeRelPath('/r', ''))
+})
+
+test('finds nested repos and runs actions end to end', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'scm-')))
+  const init = async (dir) => {
+    await mkdir(dir, { recursive: true })
+    await git(dir, ['init', '-q', '-b', 'main'])
+    await git(dir, ['config', 'user.email', 't@example.com'])
+    await git(dir, ['config', 'user.name', 'T'])
+  }
+  await init(path.join(root, 'api'))
+  await init(path.join(root, 'apps', 'web'))
+  await init(path.join(root, 'node_modules', 'dep')) // skipped
+  await writeFile(path.join(root, 'api', 'x.txt'), 'hi\n')
+
+  assert.deepEqual((await findRepos(root, 3)).sort(), [path.join(root, 'api'), path.join(root, 'apps', 'web')])
+  assert.deepEqual(await findRepos(root, 1), [path.join(root, 'api')])
+
+  const handlers = {}
+  activate({
+    log() {},
+    panels: { handle: (name, fn) => { handlers[name] = fn }, post() {} },
+    host: {
+      async call(method) {
+        if (method === 'workspace.readContext') return { workspaceId: 'w', displayName: 'mono', branch: '' }
+        if (method === 'workspace.list') return { workspaces: [{ id: 'w', kind: 'folder', name: 'mono', path: root, branch: null, hostId: null }] }
+        if (method === 'settings.get') return { settings: { scanDepth: 3 } }
+      }
+    }
+  })
+  const repoOf = async (name) => (await handlers['scm.status']()).repos.find((r) => r.path.endsWith(name))
+  const api = path.join(root, 'api')
+
+  assert.deepEqual((await repoOf('api')).changes, [{ path: 'x.txt', status: 'U', untracked: true }])
+  assert.match((await handlers['scm.diff']({ repo: api, path: 'x.txt', untracked: true })).text, /\+hi/)
+  await handlers['scm.run']({ repo: api, action: 'stage', paths: ['x.txt'] })
+  assert.equal((await repoOf('api')).staged[0].status, 'A')
+  await handlers['scm.run']({ repo: api, action: 'commit', message: 'first' })
+  const after = await repoOf('api')
+  assert.equal(after.staged.length + after.changes.length, 0)
+  assert.ok(after.oid)
+
+  await writeFile(path.join(api, 'x.txt'), 'changed\n')
+  await handlers['scm.run']({ repo: api, action: 'discard', paths: ['x.txt'] })
+  assert.equal((await repoOf('api')).changes.length, 0)
+
+  // Branches: create, commit there, switch back, merge, delete.
+  const run = (action, extra) => handlers['scm.run']({ repo: api, action, ...extra })
+  await run('createBranch', { branch: 'feat/x' })
+  assert.equal((await repoOf('api')).branch, 'feat/x')
+  await writeFile(path.join(api, 'y.txt'), 'y\n')
+  await run('commit', { message: 'add y', all: true })
+  await run('switch', { branch: 'main' })
+  await assert.rejects(run('deleteBranch', { branch: 'feat/x' }), /not fully merged/)
+  await run('merge', { branch: 'feat/x' })
+  await run('deleteBranch', { branch: 'feat/x' })
+  let st = await repoOf('api')
+  assert.deepEqual(st.branches.local.map((b) => [b.name, b.current]), [['main', true]])
+  await assert.rejects(run('createBranch', { branch: 'bad..name' }), /not a valid branch name/)
+  await assert.rejects(run('createBranch', { branch: '-f' }), /Invalid branch name/)
+  await assert.rejects(run('switch', { branch: 'nope' }), /doesn't exist/)
+
+  // Amend and undo.
+  await run('commit', { amend: true, message: 'add y (amended)' })
+  let log = (await handlers['scm.log']({ repo: api })).commits
+  assert.deepEqual(log.map((c) => c.subject), ['add y (amended)', 'first'])
+  await run('undoCommit')
+  st = await repoOf('api')
+  assert.deepEqual(st.staged.map((f) => f.path), ['y.txt'])
+
+  // Stash and pop.
+  await run('stash', { message: 'wip y' })
+  st = await repoOf('api')
+  assert.equal(st.staged.length, 0)
+  assert.equal(st.stashes.length, 1)
+  assert.match(st.stashes[0].message, /wip y/)
+  await run('stashPop', { index: 0 })
+  st = await repoOf('api')
+  assert.equal(st.stashes.length, 0)
+  assert.ok(st.staged.length + st.changes.length > 0)
+  await assert.rejects(run('stashDrop', { index: -1 }), /Invalid stash/)
+
+  await run('commit', { message: 'add y again', all: true })
+
+  // Remote: add a bare one, publish, then a second clone pushes and we pull/sync.
+  const bare = path.join(root, '..', `${path.basename(root)}-remote.git`)
+  await git(root, ['init', '-q', '--bare', '-b', 'main', bare])
+  await assert.rejects(run('addRemote', { name: 'bad name', url: bare }), /remote name/)
+  await assert.rejects(run('addRemote', { name: 'x', url: 'ext::sh -c touch% /tmp/pwned' }), /not a URL/)
+  await run('addRemote', { name: 'origin', url: bare })
+  st = await repoOf('api')
+  assert.deepEqual(st.remotes, ['origin'])
+  assert.equal(st.upstream, null)
+  await run('publish', { remote: 'origin' })
+  st = await repoOf('api')
+  assert.equal(st.upstream, 'origin/main')
+
+  // Clone the remote into the folder; the scan then finds it.
+  await assert.rejects(handlers['scm.clone']({ url: '--upload-pack=x', dir: 'c' }), /not a URL/)
+  await handlers['scm.clone']({ url: bare, dir: 'other' })
+  const other = (await handlers['scm.status']()).repos.find((r) => r.path.endsWith('other'))
+  assert.equal(other.branch, 'main')
+  await git(other.path, ['config', 'user.email', 't@example.com'])
+  await git(other.path, ['config', 'user.name', 'T'])
+  await writeFile(path.join(other.path, 'z.txt'), 'z\n')
+  await handlers['scm.run']({ repo: other.path, action: 'commit', message: 'add z', all: true, then: 'push' })
+
+  await run('fetch')
+  st = await repoOf('api')
+  assert.equal(st.behind, 1)
+  await run('pull')
+  assert.equal((await repoOf('api')).behind, 0)
+
+  // Tags.
+  await run('createTag', { name: 'v1.0.0', message: 'first release' })
+  await run('createTag', { name: 'light' })
+  assert.deepEqual((await handlers['scm.tags']({ repo: api })).tags.sort(), ['light', 'v1.0.0'])
+  await run('pushTags', { remote: 'origin' })
+  await run('deleteRemoteTag', { remote: 'origin', name: 'light' })
+  await run('deleteTag', { name: 'light' })
+  assert.deepEqual((await handlers['scm.tags']({ repo: api })).tags, ['v1.0.0'])
+  await run('switch', { branch: 'v1.0.0' })
+  assert.equal((await repoOf('api')).detached, true)
+  await run('switch', { branch: 'main' })
+
+  // Rebase that stops on a conflict, then abort.
+  await run('createBranch', { branch: 'side' })
+  await writeFile(path.join(api, 'x.txt'), 'side\n')
+  await run('commit', { message: 'side', all: true })
+  await run('switch', { branch: 'main' })
+  await writeFile(path.join(api, 'x.txt'), 'main\n')
+  await run('commit', { message: 'main', all: true })
+  await run('switch', { branch: 'side' })
+  await assert.rejects(run('rebase', { branch: 'main' }))
+  st = await repoOf('api')
+  assert.equal(st.state, 'rebase')
+  assert.equal(st.conflicts.length, 1)
+  await run('rebaseAbort')
+  st = await repoOf('api')
+  assert.equal(st.state, null)
+  await run('renameBranch', { branch: 'side-2' })
+  assert.equal((await repoOf('api')).branch, 'side-2')
+  await run('switch', { branch: 'main' })
+
+  // Sync pushes the local "main" commit.
+  await run('sync')
+  assert.equal((await repoOf('api')).ahead, 0)
+
+  // Stash modes and clear; discard all.
+  await writeFile(path.join(api, 'x.txt'), 'dirty\n')
+  await writeFile(path.join(api, 'new.txt'), 'new\n')
+  await run('stash', { mode: 'tracked' })
+  st = await repoOf('api')
+  assert.deepEqual(st.changes.map((f) => f.path), ['new.txt']) // untracked stays
+  await run('stash', { mode: 'untracked', message: 'all of it' })
+  assert.equal((await repoOf('api')).stashes.length, 2)
+  await run('stashApply', { index: 1 })
+  await run('stashClear')
+  assert.equal((await repoOf('api')).stashes.length, 0)
+  await writeFile(path.join(api, 'new2.txt'), 'n\n')
+  await run('discardAll')
+  st = await repoOf('api')
+  assert.equal(st.changes.length, 0)
+
+  const out = (await handlers['scm.output']()).entries
+  assert.ok(out.some((e) => e.cmd === 'git stash clear'))
+
+  await assert.rejects(handlers['scm.run']({ repo: api, action: 'constructor' }), /Unknown action/)
+  await assert.rejects(handlers['scm.run']({ repo: '/etc', action: 'stage' }), /Unknown repository/)
+  await assert.rejects(handlers['scm.run']({ repo: api, action: 'stage', paths: ['../web/x'] }), /Bad file path/)
+  await assert.rejects(handlers['scm.run']({ repo: api, action: 'rm' }), /Unknown action/)
+})

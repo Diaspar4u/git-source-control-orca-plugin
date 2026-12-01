@@ -1,0 +1,498 @@
+// Git Source Control worker. Runs in Orca's separate Node process (trusted-worker).
+// Finds every Git repository inside the focused workspace folder (like VS Code's
+// multi-repo Source Control) and runs `git` with fixed argument lists via spawn,
+// never a shell. The panel only names an action, a repository from the last scan,
+// repository-relative paths and names that are checked against git itself.
+import { spawn } from 'node:child_process'
+import { access, readdir, realpath } from 'node:fs/promises'
+import path from 'node:path'
+
+const SKIP_DIRS = new Set([
+  'node_modules', 'vendor', 'dist', 'build', 'out', 'target', 'Pods', 'venv',
+  '__pycache__', 'bower_components', 'DerivedData'
+])
+const MAX_REPOS = 50
+const MAX_DIFF = 200_000
+const MAX_OUTPUT = 300
+const NET = 120_000
+const CLONE = 600_000
+const SEP = '\u001f' // field separator in our --format strings
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/ // remote names and clone folders
+
+function fail(code, message) {
+  return Object.assign(new Error(message), { code })
+}
+const exists = (p) => access(p).then(() => true, () => false)
+
+export function git(cwd, args, { timeoutMs = 30_000 } = {}) {
+  const env = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0', // fail instead of hanging on a credential prompt nobody can see
+    GIT_EDITOR: 'true', // never open an editor (rebase --continue, merge)
+    GIT_SEQUENCE_EDITOR: 'true',
+    GIT_MERGE_AUTOEDIT: 'no',
+    GIT_OPTIONAL_LOCKS: '0',
+    LC_ALL: 'C'
+  }
+  return new Promise((resolve, reject) => {
+    let child
+    try {
+      child = spawn('git', args, { cwd, env, windowsHide: true })
+    } catch (error) {
+      reject(error)
+      return
+    }
+    let stdout = ''
+    let stderr = ''
+    const timer = setTimeout(() => child.kill(), timeoutMs)
+    child.stdout.on('data', (c) => { if (stdout.length < MAX_DIFF * 2) stdout += c })
+    child.stderr.on('data', (c) => { if (stderr.length < 100_000) stderr += c })
+    child.on('error', (error) => {
+      clearTimeout(timer)
+      reject(error.code === 'ENOENT' ? fail('unavailable', 'git is not installed or not on PATH.') : error)
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      resolve({ code, stdout, stderr })
+    })
+  })
+}
+
+// Parse `git status --porcelain=v2 --branch -z`.
+export function parseStatus(out) {
+  const r = { branch: null, detached: false, oid: null, upstream: null, ahead: 0, behind: 0, staged: [], changes: [], conflicts: [] }
+  const recs = out.split('\0')
+  for (let i = 0; i < recs.length; i++) {
+    const rec = recs[i]
+    if (!rec) continue
+    if (rec.startsWith('# ')) {
+      const [, key, ...rest] = rec.split(' ')
+      const val = rest.join(' ')
+      if (key === 'branch.oid') r.oid = val === '(initial)' ? null : val.slice(0, 7)
+      else if (key === 'branch.head') {
+        r.detached = val === '(detached)'
+        r.branch = r.detached ? null : val
+      } else if (key === 'branch.upstream') r.upstream = val
+      else if (key === 'branch.ab') {
+        const m = val.match(/^\+(\d+) -(\d+)$/)
+        if (m) [r.ahead, r.behind] = [Number(m[1]), Number(m[2])]
+      }
+      continue
+    }
+    const type = rec[0]
+    if (type === '?') {
+      r.changes.push({ path: rec.slice(2), status: 'U', untracked: true })
+      continue
+    }
+    if (type !== '1' && type !== '2' && type !== 'u') continue
+    const parts = rec.split(' ')
+    const xy = parts[1]
+    const p = parts.slice(type === '1' ? 8 : type === '2' ? 9 : 10).join(' ')
+    const orig = type === '2' ? recs[++i] : undefined
+    if (type === 'u') {
+      r.conflicts.push({ path: p, status: '!' })
+      continue
+    }
+    if (xy[0] !== '.') r.staged.push({ path: p, status: xy[0], ...(orig ? { orig } : {}) })
+    if (xy[1] !== '.') r.changes.push({ path: p, status: xy[1] })
+  }
+  return r
+}
+
+// `git for-each-ref --format=%(HEAD)SEP%(refname)SEP%(upstream:short)SEP%(upstream:track) refs/heads refs/remotes`
+export function parseRefs(out) {
+  const local = []
+  const remote = []
+  for (const line of out.split('\n')) {
+    if (!line) continue
+    const [head, ref, upstream, track] = line.split(SEP)
+    if (ref.startsWith('refs/heads/')) {
+      local.push({ name: ref.slice(11), current: head === '*', upstream: upstream || null, gone: track === '[gone]' })
+    } else if (ref.startsWith('refs/remotes/') && !ref.endsWith('/HEAD')) {
+      remote.push({ name: ref.slice(13) })
+    }
+  }
+  return { local, remote }
+}
+
+// `git stash list --format=%gdSEP%s`
+export function parseStashes(out) {
+  return out.split('\n').filter(Boolean).map((line) => {
+    const [ref, message] = line.split(SEP)
+    return { index: Number(ref.match(/\{(\d+)\}/)?.[1] ?? 0), message }
+  })
+}
+
+// `git log --format=%hSEP%sSEP%anSEP%arSEP%D`
+export function parseLog(out) {
+  return out.split('\n').filter(Boolean).map((line) => {
+    const [hash, subject, author, when, refs] = line.split(SEP)
+    return { hash, subject, author, when, refs: refs || '' }
+  })
+}
+
+// A clone URL or path git may fetch from: no options, no whitespace, no
+// command-running transports.
+export function checkUrl(url) {
+  if (typeof url !== 'string') return false
+  return url.length > 0 && url.length <= 2000 && !url.startsWith('-') && !/[\s\0]/.test(url) && !/^(ext|fd)::/i.test(url)
+}
+
+// "git@github.com:org/repo.git" -> "repo"
+export function cloneDirName(url) {
+  const last = url.replace(/[/\\]+$/, '').split(/[/\\:]/).pop() || ''
+  return last.replace(/\.git$/, '')
+}
+
+// Every repository at or under `root` (max `maxDepth` levels down), plus the one
+// `root` itself sits in. Symlinked and hidden folders are not followed.
+export async function findRepos(root, maxDepth) {
+  const found = []
+  const top = await git(root, ['rev-parse', '--show-toplevel']).catch(() => null)
+  if (top && top.code === 0) found.push(await realpath(top.stdout.trim()).catch(() => top.stdout.trim()))
+  async function walk(dir, depth) {
+    if (found.length >= MAX_REPOS) return
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    if (entries.some((e) => e.name === '.git') && !found.includes(dir)) found.push(dir)
+    if (depth >= maxDepth) return
+    for (const e of entries) {
+      if (e.isDirectory() && !e.name.startsWith('.') && !SKIP_DIRS.has(e.name)) await walk(path.join(dir, e.name), depth + 1)
+    }
+  }
+  await walk(root, 0)
+  return found
+}
+
+// A repository-relative path that stays inside the repository.
+export function safeRelPath(repo, p) {
+  if (typeof p !== 'string' || !p || p.length > 4096 || p.includes('\0') || path.isAbsolute(p)) return false
+  const abs = path.resolve(repo, p)
+  return abs.startsWith(repo + path.sep)
+}
+
+export default function activate(orca) {
+  let knownRepos = new Set()
+  let root = null // the focused local folder, for Clone
+  const busy = new Set()
+  const output = [] // every command we ran, for "Show Git Output"
+
+  function record(cwd, args, r) {
+    output.push({ at: Date.now(), repo: cwd, cmd: `git ${args.join(' ')}`, code: r.code, text: (r.stdout + r.stderr).trim().slice(-4000) })
+    if (output.length > MAX_OUTPUT) output.splice(0, output.length - MAX_OUTPUT)
+  }
+
+  async function readSettings() {
+    try {
+      const { settings } = await orca.host.call('settings.get', {})
+      return settings ?? {}
+    } catch {
+      return {}
+    }
+  }
+
+  async function focusedWorkspace() {
+    const ctx = await orca.host.call('workspace.readContext', {})
+    if (!ctx) return null
+    const { workspaces } = await orca.host.call('workspace.list', {})
+    const row =
+      workspaces.find((w) => ctx.workspaceId && w.id === ctx.workspaceId) ??
+      workspaces.find((w) => w.name === ctx.displayName && w.branch === ctx.branch)
+    if (!row) return { name: ctx.displayName, path: null, remote: false }
+    return { name: row.name, kind: row.kind, path: row.path, remote: row.hostId != null && row.hostId !== 'local' }
+  }
+
+  // 'merge' or 'rebase' while one is stopped (usually on conflicts), else null.
+  async function repoState(repo) {
+    const r = await git(repo, ['rev-parse', '--git-path', 'MERGE_HEAD', '--git-path', 'rebase-merge', '--git-path', 'rebase-apply'])
+    if (r.code !== 0) return null
+    const [merge, rebaseMerge, rebaseApply] = r.stdout.trim().split('\n').map((p) => path.resolve(repo, p))
+    if ((await exists(rebaseMerge)) || (await exists(rebaseApply))) return 'rebase'
+    return (await exists(merge)) ? 'merge' : null
+  }
+
+  async function repoStatus(repo) {
+    const { code, stdout, stderr } = await git(repo, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'])
+    if (code !== 0) return { path: repo, error: stderr.trim() || `git status exited with ${code}` }
+    const [refs, stash, remotes, state] = await Promise.all([
+      git(repo, ['for-each-ref', `--format=%(HEAD)${SEP}%(refname)${SEP}%(upstream:short)${SEP}%(upstream:track)`, 'refs/heads', 'refs/remotes']),
+      git(repo, ['stash', 'list', `--format=%gd${SEP}%s`]),
+      git(repo, ['remote']),
+      repoState(repo)
+    ])
+    return {
+      path: repo,
+      ...parseStatus(stdout),
+      state,
+      branches: refs.code === 0 ? parseRefs(refs.stdout) : { local: [], remote: [] },
+      stashes: stash.code === 0 ? parseStashes(stash.stdout) : [],
+      remotes: remotes.code === 0 ? remotes.stdout.split('\n').filter(Boolean) : []
+    }
+  }
+
+  orca.panels.handle('scm.status', async () => {
+    const workspace = await focusedWorkspace().catch(() => null)
+    if (!workspace?.path || workspace.remote) {
+      knownRepos = new Set()
+      root = null
+      return { workspace, repos: [] }
+    }
+    const { scanDepth = 3 } = await readSettings()
+    const depth = Math.max(0, Math.min(8, Number(scanDepth) || 0))
+    root = await realpath(workspace.path).catch(() => workspace.path)
+    const found = await findRepos(root, depth)
+    knownRepos = new Set(found)
+    const repos = await Promise.all(found.map(repoStatus))
+    return { workspace, root, repos, truncated: found.length >= MAX_REPOS }
+  })
+
+  function checkRepo(repo) {
+    if (typeof repo !== 'string' || !knownRepos.has(repo)) throw fail('invalid_params', 'Unknown repository. Press Refresh.')
+  }
+  function checkPaths(repo, paths) {
+    if (paths == null) return []
+    if (!Array.isArray(paths) || paths.length > 5000 || !paths.every((p) => safeRelPath(repo, p))) {
+      throw fail('invalid_params', 'Bad file path.')
+    }
+    return paths
+  }
+  const plainName = (name) => typeof name === 'string' && name.length > 0 && name.length <= 250 && !name.startsWith('-')
+  async function checkNewBranch(repo, name) {
+    if (!plainName(name)) throw fail('invalid_params', 'Invalid branch name.')
+    if ((await git(repo, ['check-ref-format', '--branch', name])).code !== 0) throw fail('invalid_params', `"${name}" is not a valid branch name.`)
+    return name
+  }
+  async function checkNewTag(repo, name) {
+    if (!plainName(name)) throw fail('invalid_params', 'Invalid tag name.')
+    if ((await git(repo, ['check-ref-format', `refs/tags/${name}`])).code !== 0) throw fail('invalid_params', `"${name}" is not a valid tag name.`)
+    return name
+  }
+  // An existing ref under refs/<kind>/; returns the kind that matched.
+  async function checkRef(repo, name, kinds) {
+    if (!plainName(name)) throw fail('invalid_params', 'Invalid name.')
+    for (const kind of kinds) {
+      if ((await git(repo, ['show-ref', '--verify', '--quiet', `refs/${kind}/${name}`])).code === 0) return kind
+    }
+    throw fail('invalid_params', `"${name}" doesn't exist. Press Refresh.`)
+  }
+  async function remotesOf(repo) {
+    return (await git(repo, ['remote'])).stdout.split('\n').filter(Boolean)
+  }
+  async function checkRemote(repo, name) {
+    if (!(await remotesOf(repo)).includes(name)) throw fail('invalid_params', `There is no remote "${name}".`)
+    return name
+  }
+  // "origin/feature/x" -> ["origin", "feature/x"]
+  async function splitRemoteRef(repo, ref) {
+    await checkRef(repo, ref, ['remotes'])
+    const remote = (await remotesOf(repo)).sort((a, b) => b.length - a.length).find((r) => ref.startsWith(`${r}/`))
+    if (!remote) throw fail('invalid_params', `Can't tell which remote "${ref}" belongs to.`)
+    return [remote, ref.slice(remote.length + 1)]
+  }
+  const stashRef = (i = 0) => {
+    if (!Number.isInteger(i) || i < 0 || i > 10_000) throw fail('invalid_params', 'Invalid stash.')
+    return `stash@{${i}}`
+  }
+  const message = (m, max = 20_000) => (typeof m === 'string' && m.trim() && m.length <= max ? m : null)
+
+  async function hasUpstream(repo) {
+    return (await git(repo, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])).code === 0
+  }
+  async function defaultRemote(repo) {
+    const remotes = await remotesOf(repo)
+    if (!remotes.length) throw fail('action_failed', 'This repository has no remote. Add one under Remote › Add Remote.')
+    return remotes.includes('origin') ? 'origin' : remotes[0]
+  }
+
+  // Each action gets the panel's params, `run` (logs and throws on failure) and the repo.
+  const push = async (p, run, repo, extra = []) =>
+    (await hasUpstream(repo)) ? run(['push', ...extra], NET) : run(['push', '-u', await defaultRemote(repo), 'HEAD'], NET)
+  const sync = async (p, run, repo) => {
+    if (await hasUpstream(repo)) await run(['pull'], NET)
+    await push(p, run, repo)
+  }
+
+  const ACTIONS = {
+    // Changes
+    stage: ({ paths }, run, repo) => run(['add', '-A', '--', ...(checkPaths(repo, paths).length ? paths : ['.'])]),
+    unstage: ({ paths }, run, repo) => run(['reset', '-q', '--', ...(checkPaths(repo, paths).length ? paths : ['.'])]),
+    discard: async ({ paths, untracked }, run, repo) => {
+      // Tracked files go back to the index; untracked files are deleted. The panel confirms first.
+      if (checkPaths(repo, paths).length) await run(['restore', '--worktree', '--', ...paths])
+      if (checkPaths(repo, untracked).length) await run(['clean', '-f', '-q', '--', ...untracked])
+    },
+    discardAll: async (p, run, repo) => {
+      if ((await git(repo, ['diff', '--quiet'])).code === 1) await run(['restore', '--worktree', '--', '.'])
+      await run(['clean', '-f', '-d', '-q']) // nested repositories are kept (no -ff)
+    },
+
+    // Commit
+    commit: async ({ message: m, all = false, amend = false, then }, run, repo) => {
+      const msg = message(m)
+      if (!msg && !amend) throw fail('invalid_params', 'Write a commit message first.')
+      if (all) await run(['add', '-A'])
+      await run(['commit', ...(amend ? ['--amend'] : []), ...(msg ? ['-m', msg] : ['--no-edit'])], NET)
+      if (then === 'push') await push({}, run, repo)
+      else if (then === 'sync') await sync({}, run, repo)
+    },
+    undoCommit: (p, run) => run(['reset', '--soft', 'HEAD~1']),
+
+    // Pull, push, fetch
+    pull: (p, run) => run(['pull'], NET),
+    pullRebase: (p, run) => run(['pull', '--rebase'], NET),
+    pullFrom: async ({ ref }, run, repo) => run(['pull', ...(await splitRemoteRef(repo, ref))], NET),
+    push: (p, run, repo) => push(p, run, repo),
+    pushForce: (p, run, repo) => push(p, run, repo, ['--force-with-lease']),
+    pushTo: async ({ remote }, run, repo) => {
+      await checkRemote(repo, remote)
+      return run(['push', ...((await hasUpstream(repo)) ? [] : ['-u']), remote, 'HEAD'], NET)
+    },
+    publish: async ({ remote }, run, repo) => run(['push', '-u', await checkRemote(repo, remote ?? (await defaultRemote(repo))), 'HEAD'], NET),
+    sync,
+    fetch: (p, run) => run(['fetch'], NET),
+    fetchPrune: (p, run) => run(['fetch', '--prune'], NET),
+    fetchAll: (p, run) => run(['fetch', '--all', '--prune'], NET),
+
+    // Branches
+    switch: async ({ branch }, run, repo) => {
+      const kind = await checkRef(repo, branch, ['heads', 'remotes', 'tags'])
+      // A remote branch gets a local tracking branch; a tag is checked out detached.
+      return run(kind === 'heads' ? ['switch', branch] : kind === 'remotes' ? ['switch', '--track', branch] : ['switch', '--detach', branch])
+    },
+    createBranch: async ({ branch, base }, run, repo) => {
+      await checkNewBranch(repo, branch)
+      if (base != null) await checkRef(repo, base, ['heads', 'remotes', 'tags'])
+      return run(['switch', '-c', branch, ...(base != null ? [base] : [])])
+    },
+    renameBranch: async ({ branch }, run, repo) => run(['branch', '-m', await checkNewBranch(repo, branch)]),
+    deleteBranch: async ({ branch, force = false }, run, repo) => {
+      await checkRef(repo, branch, ['heads'])
+      return run(['branch', force ? '-D' : '-d', branch])
+    },
+    deleteRemoteBranch: async ({ branch }, run, repo) => {
+      const [remote, name] = await splitRemoteRef(repo, branch)
+      return run(['push', remote, '--delete', name], NET)
+    },
+    merge: async ({ branch }, run, repo) => {
+      await checkRef(repo, branch, ['heads', 'remotes', 'tags'])
+      return run(['merge', '--no-edit', branch], NET)
+    },
+    mergeAbort: (p, run) => run(['merge', '--abort']),
+    rebase: async ({ branch }, run, repo) => {
+      await checkRef(repo, branch, ['heads', 'remotes', 'tags'])
+      return run(['rebase', branch], NET)
+    },
+    rebaseContinue: (p, run) => run(['rebase', '--continue'], NET),
+    rebaseAbort: (p, run) => run(['rebase', '--abort']),
+
+    // Remotes
+    addRemote: async ({ name, url }, run, repo) => {
+      if (typeof name !== 'string' || !NAME_RE.test(name)) throw fail('invalid_params', 'Use letters, digits, ".", "_" or "-" for the remote name.')
+      if (!checkUrl(url)) throw fail('invalid_params', 'That is not a URL git can use.')
+      if ((await remotesOf(repo)).includes(name)) throw fail('invalid_params', `Remote "${name}" already exists.`)
+      return run(['remote', 'add', name, url])
+    },
+    removeRemote: async ({ name }, run, repo) => run(['remote', 'remove', await checkRemote(repo, name)]),
+
+    // Stash
+    stash: ({ mode = 'tracked', message: m }, run) => {
+      const flag = { tracked: [], untracked: ['-u'], staged: ['--staged'] }[mode]
+      if (!flag) throw fail('invalid_params', 'Unknown stash mode.')
+      const msg = message(m, 1000)
+      return run(['stash', 'push', ...flag, ...(msg ? ['-m', msg.trim()] : [])])
+    },
+    stashApply: ({ index }, run) => run(['stash', 'apply', stashRef(index)]),
+    stashPop: ({ index }, run) => run(['stash', 'pop', stashRef(index)]),
+    stashDrop: ({ index }, run) => run(['stash', 'drop', stashRef(index)]),
+    stashClear: (p, run) => run(['stash', 'clear']),
+
+    // Tags
+    createTag: async ({ name, message: m }, run, repo) => {
+      await checkNewTag(repo, name)
+      const msg = message(m, 5000)
+      return run(msg ? ['tag', '-a', name, '-m', msg] : ['tag', name])
+    },
+    deleteTag: async ({ name }, run, repo) => {
+      await checkRef(repo, name, ['tags'])
+      return run(['tag', '-d', name])
+    },
+    deleteRemoteTag: async ({ remote, name }, run, repo) => {
+      await checkRemote(repo, remote)
+      await checkNewTag(repo, name)
+      return run(['push', remote, '--delete', `refs/tags/${name}`], NET)
+    },
+    pushTags: async ({ remote }, run, repo) => run(['push', await checkRemote(repo, remote ?? (await defaultRemote(repo))), '--tags'], NET)
+  }
+
+  orca.panels.handle('scm.diff', async ({ repo, path: file, staged = false, untracked = false } = {}) => {
+    checkRepo(repo)
+    checkPaths(repo, [file])
+    const args = untracked
+      ? ['diff', '--no-color', '--no-index', '--', process.platform === 'win32' ? 'NUL' : '/dev/null', file]
+      : ['diff', '--no-color', ...(staged ? ['--cached'] : []), '--', file]
+    const { code, stdout, stderr } = await git(repo, args)
+    if (code > 1) throw fail('action_failed', stderr.trim() || `git diff exited with ${code}`)
+    return { text: stdout.length > MAX_DIFF ? stdout.slice(0, MAX_DIFF) + '\n… (diff truncated)' : stdout }
+  })
+
+  orca.panels.handle('scm.log', async ({ repo, limit = 50 } = {}) => {
+    checkRepo(repo)
+    const n = Math.max(1, Math.min(500, Number(limit) || 50))
+    const { code, stdout } = await git(repo, ['log', `-n${n}`, `--format=%h${SEP}%s${SEP}%an${SEP}%ar${SEP}%D`])
+    return { commits: code === 0 ? parseLog(stdout) : [] } // no commits yet -> empty
+  })
+
+  orca.panels.handle('scm.tags', async ({ repo } = {}) => {
+    checkRepo(repo)
+    const { code, stdout } = await git(repo, ['tag', '--sort=-creatordate', '--format=%(refname:short)'])
+    return { tags: code === 0 ? stdout.split('\n').filter(Boolean).slice(0, 500) : [] }
+  })
+
+  orca.panels.handle('scm.output', async () => ({ entries: output.slice(-100) }))
+
+  orca.panels.handle('scm.run', async (params = {}) => {
+    const { repo, action } = params
+    checkRepo(repo)
+    const fn = Object.hasOwn(ACTIONS, action) ? ACTIONS[action] : null
+    if (!fn) throw fail('invalid_params', `Unknown action "${action}"`)
+    if (busy.has(repo)) throw fail('conflict', 'Another Git command is still running in this repository.')
+    busy.add(repo)
+    const run = async (args, timeoutMs) => {
+      const r = await git(repo, args, { timeoutMs })
+      record(repo, args, r)
+      if (r.code !== 0) throw fail('action_failed', (r.stderr || r.stdout).trim().split('\n').slice(-4).join('\n') || `git ${args[0]} failed (${r.code})`)
+      return r
+    }
+    try {
+      await fn(params, run, repo)
+      orca.log(`git ${action} in ${repo}: ok`)
+      return { ok: true }
+    } finally {
+      busy.delete(repo)
+    }
+  })
+
+  // Clone into the focused folder; the next scan picks the new repository up.
+  orca.panels.handle('scm.clone', async ({ url, dir } = {}) => {
+    if (!root) throw fail('invalid_params', 'Open a folder on this computer first.')
+    if (!checkUrl(url)) throw fail('invalid_params', 'That is not a URL git can use.')
+    const name = dir || cloneDirName(url)
+    if (typeof name !== 'string' || !NAME_RE.test(name)) throw fail('invalid_params', 'Use letters, digits, ".", "_" or "-" for the folder name.')
+    if (await exists(path.join(root, name))) throw fail('invalid_params', `${name} already exists in this folder.`)
+    if (busy.has('clone')) throw fail('conflict', 'A clone is already running.')
+    busy.add('clone')
+    try {
+      const args = ['-c', 'protocol.ext.allow=never', 'clone', '--', url, name]
+      const r = await git(root, args, { timeoutMs: CLONE })
+      record(root, args, r)
+      if (r.code !== 0) throw fail('action_failed', r.stderr.trim().split('\n').slice(-4).join('\n') || 'git clone failed')
+      return { ok: true, path: path.join(root, name) }
+    } finally {
+      busy.delete('clone')
+    }
+  })
+}

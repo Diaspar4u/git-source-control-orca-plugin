@@ -1,0 +1,962 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --fg: var(--orca-foreground, CanvasText);
+        --bg: var(--orca-background, Canvas);
+        --muted: color-mix(in srgb, var(--fg) 58%, transparent);
+        --line: color-mix(in srgb, var(--fg) 14%, transparent);
+        --soft: color-mix(in srgb, var(--fg) 8%, transparent);
+        --hover: color-mix(in srgb, var(--fg) 11%, transparent);
+        --accent: var(--orca-primary, #3b82f6);
+        --accent-fg: var(--orca-primary-foreground, #fff);
+        --danger: var(--orca-destructive, #e5534b);
+        --added: #4fae5f;
+        --modified: #d29f3a;
+        --radius: var(--orca-radius, 5px);
+        --mono: var(--orca-font-mono, ui-monospace, 'SF Mono', Menlo, Consolas, monospace);
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 6px 6px 24px;
+        font: 13px/1.4 var(--orca-font-sans, system-ui, sans-serif);
+        color: var(--fg);
+        background: var(--bg);
+      }
+      svg.i { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+      button {
+        font: inherit;
+        font-size: 12px;
+        color: var(--fg);
+        background: transparent;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        padding: 2px 8px;
+        cursor: pointer;
+      }
+      button:disabled { opacity: 0.45; cursor: default; }
+      button:focus-visible, textarea:focus-visible, input:focus-visible, .fname:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+      button.ib {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        border: 0;
+        padding: 3px;
+        border-radius: 4px;
+        color: var(--fg);
+        white-space: nowrap;
+        min-width: 0;
+      }
+      button.ib:hover:not(:disabled) { background: var(--hover); }
+      button.ib .t { font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+      .grow { flex: 1; min-width: 4px; }
+      [hidden] { display: none !important; }
+
+      /* Top bar */
+      .top { display: flex; align-items: center; gap: 2px; padding: 0 2px 6px; }
+      .where { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .where b { color: var(--fg); font-weight: 600; }
+      .error { display: flex; gap: 6px; align-items: flex-start; border: 1px solid var(--danger); border-radius: var(--radius); padding: 6px 8px; margin: 0 2px 8px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .error .msg { flex: 1; }
+      .note { color: var(--muted); font-size: 12px; padding: 4px 6px; }
+
+      /* Repository */
+      details.repo { margin-bottom: 2px; }
+      summary.rhead {
+        list-style: none;
+        display: flex;
+        align-items: center;
+        gap: 3px;
+        padding: 2px 2px 2px 0;
+        border-radius: 4px;
+        cursor: pointer;
+        min-width: 0;
+      }
+      summary.rhead::-webkit-details-marker { display: none; }
+      summary.rhead:hover { background: var(--soft); }
+      .chev svg { transition: transform 0.1s; color: var(--muted); }
+      details:not([open]) > summary .chev svg { transform: rotate(-90deg); }
+      .rname { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 2em; flex-shrink: 1; }
+      .rhead .branch { max-width: 45%; color: var(--muted); margin-left: 4px; }
+      .rhead .branch .t { color: var(--fg); }
+      .tools { display: flex; align-items: center; gap: 0; flex-shrink: 0; }
+      .badge { font-size: 11px; min-width: 18px; text-align: center; padding: 0 5px; border-radius: 999px; background: var(--soft); color: var(--fg); margin: 0 2px; }
+      .spin svg { animation: spin 1s linear infinite; }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) { .spin svg { animation: none; } }
+
+      .body { padding: 4px 0 8px 20px; border-left: 1px solid var(--line); margin-left: 8px; }
+      .banner { border: 1px solid var(--accent); border-radius: var(--radius); padding: 6px 8px; margin-bottom: 6px; font-size: 12px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+      .banner .grow { flex-basis: 60%; }
+      textarea {
+        display: block;
+        width: 100%;
+        min-height: 30px;
+        height: 30px;
+        resize: vertical;
+        font: inherit;
+        color: var(--fg);
+        background: var(--soft);
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        padding: 5px 8px;
+      }
+      .commitrow { display: flex; margin: 6px 0 6px; }
+      .commitrow button { background: var(--accent); color: var(--accent-fg); border: 0; padding: 4px 8px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 13px; }
+      .commitrow button:hover:not(:disabled) { filter: brightness(1.1); }
+      .commitrow .main { flex: 1; border-radius: var(--radius) 0 0 var(--radius); }
+      .commitrow .more { border-radius: 0 var(--radius) var(--radius) 0; border-left: 1px solid color-mix(in srgb, var(--accent-fg) 35%, transparent); padding: 4px 6px; }
+
+      .group { display: flex; align-items: center; gap: 4px; padding: 2px 2px 2px 0; font-size: 12px; font-weight: 600; border-radius: 4px; }
+      .group:hover { background: var(--soft); }
+      ul { list-style: none; margin: 0; padding: 0; }
+      li .acts, .group .acts { display: none; flex-shrink: 0; }
+      li:hover .acts, li:focus-within .acts, .group:hover .acts, .group:focus-within .acts { display: flex; }
+      li.file { display: flex; align-items: center; gap: 4px; padding: 0 2px 0 10px; border-radius: 4px; min-height: 22px; }
+      li.file:hover { background: var(--soft); }
+      li.file .fname { flex: 1; min-width: 0; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      li.file .dir { color: var(--muted); font-size: 11.5px; margin-left: 5px; }
+      li.file .st { width: 14px; text-align: center; font: 600 11px var(--mono); flex-shrink: 0; }
+      .st.M, .st.T { color: var(--modified); } .st.A, .st.U { color: var(--added); } .st.D { color: var(--danger); } .st.R, .st.C { color: var(--accent); } .st\! { color: var(--danger); }
+      li.file.del .fname { text-decoration: line-through; }
+      pre.diff {
+        margin: 2px 0 6px 10px;
+        padding: 6px 8px;
+        max-height: 320px;
+        overflow: auto;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        font: 11px/1.45 var(--mono);
+        white-space: pre;
+      }
+      .add { color: var(--added); } .del-l { color: var(--danger); } .hunk { color: var(--accent); }
+      li.commit { display: flex; gap: 6px; align-items: baseline; padding: 1px 2px 1px 10px; font-size: 12px; min-width: 0; }
+      li.commit .s { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      li.commit .h { font: 11px var(--mono); color: var(--accent); flex-shrink: 0; }
+      li.commit .m { color: var(--muted); font-size: 11px; flex-shrink: 0; }
+      .tag { font-size: 10.5px; padding: 0 5px; border-radius: 999px; background: var(--soft); color: var(--muted); margin-left: 4px; }
+
+      /* Menu (drill-down submenus, so it fits a narrow sidebar) */
+      .menu {
+        position: fixed;
+        z-index: 50;
+        min-width: 210px;
+        max-width: calc(100vw - 12px);
+        overflow: auto;
+        padding: 4px;
+        background: var(--bg);
+        background-image: linear-gradient(var(--soft), var(--soft));
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      }
+      .menu .mi { display: flex; width: 100%; align-items: center; gap: 8px; border: 0; border-radius: 4px; padding: 4px 10px; font-size: 13px; text-align: left; }
+      .menu .mi:hover:not(:disabled), .menu .mi:focus-visible { background: var(--accent); color: var(--accent-fg); outline: none; }
+      .menu .mi .l { flex: 1; }
+      .menu .mi.back { color: var(--muted); font-size: 12px; }
+      .menu .sep { height: 1px; background: var(--line); margin: 4px 6px; }
+
+      /* Quick pick / input box, like VS Code's */
+      .qp { position: fixed; inset: 0; z-index: 60; background: rgba(0, 0, 0, 0.25); }
+      .qpbox {
+        margin: 6px;
+        padding: 6px;
+        background: var(--bg);
+        background-image: linear-gradient(var(--soft), var(--soft));
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      }
+      .qtitle { font-size: 12px; color: var(--muted); padding: 0 2px 5px; display: flex; gap: 6px; align-items: center; }
+      .qpbox input { width: 100%; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--accent); border-radius: 4px; padding: 4px 6px; }
+      .qmsg { font-size: 12px; color: var(--danger); padding: 4px 2px 0; }
+      .qhint { font-size: 11.5px; color: var(--muted); padding: 4px 2px 0; }
+      .qlist { max-height: 60vh; overflow: auto; margin-top: 4px; }
+      .qi { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 4px; cursor: pointer; font-size: 13px; min-width: 0; }
+      .qi.active { background: var(--accent); color: var(--accent-fg); }
+      .qi .ql { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .qi .qd { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .qi.active .qd { color: inherit; opacity: 0.8; }
+      .qpbox .ask { margin: 2px 2px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .qpbox .btns { display: flex; justify-content: flex-end; gap: 6px; }
+      .qpbox .ok { background: var(--accent); border-color: var(--accent); color: #fff; }
+      .qpbox pre { margin: 0; max-height: 70vh; overflow: auto; font: 11px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+      .qpbox pre .cmd { color: var(--accent); }
+      .qpbox pre .bad { color: var(--danger); }
+    </style>
+  </head>
+  <body>
+    <div class="top">
+      <div class="where" id="where">Looking for the focused workspace…</div>
+      <span id="topTools"></span>
+    </div>
+    <div class="error" id="error" hidden></div>
+    <div id="repos"></div>
+
+    <script>
+      'use strict'
+      const plugin = window.orca.plugin
+      const $ = (id) => document.getElementById(id)
+
+      // Icons: Lucide-style 24px stroke paths (static strings).
+      const ICONS = {
+        chevron: '<path d="m6 9 6 6 6-6"/>',
+        right: '<path d="m9 18 6-6-6-6"/>',
+        repo: '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>',
+        branch: '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+        sync: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+        refresh: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
+        check: '<path d="M20 6 9 17l-5-5"/>',
+        more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+        publish: '<path d="M12 13v8"/><path d="M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2"/><path d="m8 17 4-4 4 4"/>',
+        plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+        minus: '<path d="M5 12h14"/>',
+        discard: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+        clone: '<path d="M12 15V3"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
+        collapse: '<path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/>',
+        history: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
+        close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+        tag: '<path d="M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z"/><circle cx="7.5" cy="7.5" r=".5"/>',
+        cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.7-9h1.8a4.5 4.5 0 1 1 0 9Z"/>'
+      }
+      function icon(name, cls) {
+        const span = document.createElement('span')
+        span.className = cls || ''
+        span.style.display = 'inline-flex'
+        span.innerHTML = `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`
+        return span
+      }
+      function el(tag, props, ...children) {
+        const node = document.createElement(tag)
+        Object.assign(node, props || {})
+        for (const c of children) if (c != null && c !== false) node.append(c)
+        return node
+      }
+      // Icon button. onClick gets the button (to anchor a menu).
+      function ib(name, title, onClick, text, cls) {
+        const b = el('button', { className: `ib ${cls || ''}`, title, type: 'button' }, icon(name), text ? el('span', { className: 't', textContent: text }) : null)
+        b.setAttribute('aria-label', title)
+        b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); onClick(b) })
+        return b
+      }
+
+      const closed = new Set()      // repos the user collapsed
+      const messages = new Map()    // repo -> draft commit message
+      const diffs = new Map()       // `${repo}|${staged}|${path}` -> diff text
+      const busyRepos = new Set()
+      const history = new Set()     // repos showing commit history
+      const logs = new Map()        // repo -> commits
+      const loadingLogs = new Set()
+      let data = null
+      let lastJson = ''
+      let cloning = false
+
+      function showError(message) {
+        const close = ib('close', 'Dismiss', () => { $('error').hidden = true })
+        $('error').replaceChildren(el('span', { className: 'msg', textContent: message }), close)
+        $('error').hidden = false
+      }
+      const sep = () => (data && data.root && data.root.includes('\\') ? '\\' : '/')
+      const rel = (p) => {
+        if (!data || !data.root) return p
+        if (p === data.root) return data.workspace.name
+        return p.startsWith(data.root + sep()) ? p.slice(data.root.length + 1) : p
+      }
+
+      // ---------- running git ----------
+
+      // Returns the error message, or null when git succeeded.
+      async function run(repo, action, extra, quiet) {
+        $('error').hidden = true
+        busyRepos.add(repo.path)
+        render()
+        let error = null
+        try {
+          await plugin.request('scm.run', { repo: repo.path, action, ...extra }, { timeoutMs: 300000 })
+        } catch (e) {
+          error = e.message || String(e)
+          if (!quiet) showError(error)
+        } finally {
+          busyRepos.delete(repo.path)
+          logs.delete(repo.path)
+          await refresh(true)
+        }
+        return error
+      }
+
+      async function commit(repo, { amend = false, then = null, mode = 'auto' } = {}) {
+        const message = (messages.get(repo.path) || '').trim()
+        if (!message && !amend) {
+          showError('Write a commit message first.')
+          return focusMessage(repo)
+        }
+        let all = mode === 'all'
+        if (mode === 'auto' && !amend && !repo.staged.length) {
+          if (!repo.changes.length) return showError('There are no changes to commit.')
+          if (!(await confirm('There are no staged changes to commit.\n\nStage all your changes and commit them directly?', 'Stage All & Commit'))) return
+          all = true
+        }
+        if (mode === 'staged' && !amend && !repo.staged.length) return showError('There are no staged changes to commit.')
+        if (!(await run(repo, 'commit', { message, all, amend, ...(then ? { then } : {}) }))) {
+          messages.delete(repo.path)
+          render()
+        }
+      }
+      function focusMessage(repo) {
+        const d = [...document.querySelectorAll('details.repo')].find((x) => x.dataset.repo === repo.path)
+        d && d.querySelector('textarea') && d.querySelector('textarea').focus()
+      }
+
+      // ---------- menu ----------
+
+      let menuEl = null
+      function closeMenu() {
+        if (menuEl) menuEl.remove()
+        menuEl = null
+      }
+      function openMenu(anchor, items) {
+        closeMenu()
+        const m = el('div', { className: 'menu', role: 'menu' })
+        menuEl = m
+        const stack = []
+        const place = () => {
+          const r = anchor.getBoundingClientRect()
+          m.style.maxHeight = `${innerHeight - 12}px`
+          const w = m.offsetWidth
+          const h = m.offsetHeight
+          m.style.left = `${Math.max(6, Math.min(r.right - w, innerWidth - w - 6))}px`
+          m.style.top = `${r.bottom + 2 + h > innerHeight - 6 ? Math.max(6, r.top - h - 2) : r.bottom + 2}px`
+        }
+        const show = (list, label) => {
+          m.replaceChildren()
+          if (stack.length) {
+            const back = el('button', { className: 'mi back', type: 'button' }, icon('right', 'flip'), el('span', { className: 'l', textContent: label }))
+            back.firstChild.style.transform = 'rotate(180deg)'
+            back.addEventListener('click', () => { const prev = stack.pop(); show(prev.list, prev.label) })
+            m.append(back, el('div', { className: 'sep' }))
+          }
+          let lastSep = true
+          for (const it of list) {
+            if (it === '-') {
+              if (!lastSep) m.append(el('div', { className: 'sep' }))
+              lastSep = true
+              continue
+            }
+            if (!it || it.hidden) continue
+            lastSep = false
+            const b = el('button', { className: 'mi', type: 'button', disabled: !!it.disabled, role: 'menuitem' },
+              el('span', { className: 'l', textContent: it.label }), it.sub ? icon('right') : null)
+            b.addEventListener('click', () => {
+              if (it.sub) { stack.push({ list, label }); show(it.sub, it.label) } else { closeMenu(); it.run() }
+            })
+            m.append(b)
+          }
+          if (m.lastChild && m.lastChild.className === 'sep') m.lastChild.remove()
+          place()
+          const first = m.querySelector('.mi:not(.back):not(:disabled)')
+          if (first) first.focus()
+        }
+        document.body.append(m)
+        show(items, '')
+      }
+      document.addEventListener('mousedown', (e) => { if (menuEl && !menuEl.contains(e.target)) closeMenu() }, true)
+      document.addEventListener('keydown', (e) => {
+        if (!menuEl) return
+        const items = [...menuEl.querySelectorAll('.mi:not(:disabled)')]
+        const i = items.indexOf(document.activeElement)
+        if (e.key === 'Escape') { e.preventDefault(); closeMenu() }
+        else if (e.key === 'ArrowDown') { e.preventDefault(); items[(i + 1) % items.length].focus() }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus() }
+        else if (e.key === 'ArrowRight' && document.activeElement && document.activeElement.querySelector('.i') && !document.activeElement.classList.contains('back')) document.activeElement.click()
+        else if (e.key === 'ArrowLeft') { const back = menuEl.querySelector('.back'); if (back) back.click() }
+      })
+      addEventListener('blur', closeMenu)
+      addEventListener('resize', closeMenu)
+
+      // ---------- quick pick / input box ----------
+
+      // items: [{ label, description, icon, value }]. With `input: true` it is a text box
+      // that resolves to the typed text ('' allowed unless `required`). Esc resolves null.
+      function quickPick({ title, placeholder, items = [], value = '', input = false, required = false, validate, hint }) {
+        closeMenu()
+        return new Promise((resolve) => {
+          const box = el('div', { className: 'qpbox', role: 'dialog' })
+          const overlay = el('div', { className: 'qp' }, box)
+          const inp = el('input', { type: 'text', placeholder: placeholder || '', value, spellcheck: false })
+          const msg = el('div', { className: 'qmsg', hidden: true })
+          const list = el('ul', { className: 'qlist', role: 'listbox' })
+          box.append(...[title ? el('div', { className: 'qtitle', textContent: title }) : null, inp, msg,
+            hint ? el('div', { className: 'qhint', textContent: hint }) : null, input ? null : list].filter(Boolean))
+          let active = 0
+          let shown = []
+          const done = (v) => {
+            overlay.remove()
+            document.removeEventListener('keydown', onKey, true)
+            resolve(v)
+          }
+          const check = (v) => (required && !v ? 'A value is required.' : v && validate ? validate(v) : null)
+          const draw = () => {
+            if (input) {
+              const err = inp.value.trim() && validate ? validate(inp.value.trim()) : null
+              msg.textContent = err || ''
+              msg.hidden = !err
+              return
+            }
+            const q = inp.value.trim().toLowerCase()
+            shown = items.filter((it) => !q || `${it.label} ${it.description || ''}`.toLowerCase().includes(q))
+            active = Math.max(0, Math.min(active, shown.length - 1))
+            list.replaceChildren(...shown.map((it, i) => {
+              const li = el('li', { className: `qi${i === active ? ' active' : ''}`, role: 'option' },
+                it.icon ? icon(it.icon) : null,
+                el('span', { className: 'ql', textContent: it.label }),
+                it.description ? el('span', { className: 'qd', textContent: it.description }) : null)
+              li.addEventListener('mousedown', (e) => { e.preventDefault(); done(it.value) })
+              li.addEventListener('mousemove', () => { if (active !== i) { active = i; draw() } })
+              return li
+            }))
+            if (!shown.length) list.append(el('li', { className: 'note', textContent: 'No matching results.' }))
+            const a = list.children[active]
+            if (a) a.scrollIntoView({ block: 'nearest' })
+          }
+          const onKey = (e) => {
+            if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(null) }
+            else if (e.key === 'Enter') {
+              e.preventDefault()
+              if (input) {
+                const v = inp.value.trim()
+                const err = check(v)
+                if (err) { msg.textContent = err; msg.hidden = false } else done(v)
+              } else if (shown[active]) done(shown[active].value)
+            } else if (!input && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && shown.length) {
+              e.preventDefault()
+              active = (active + (e.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length
+              draw()
+            }
+          }
+          inp.addEventListener('input', () => { active = 0; draw() })
+          overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) done(null) })
+          document.addEventListener('keydown', onKey, true)
+          document.body.append(overlay)
+          draw()
+          inp.focus()
+          inp.select()
+        })
+      }
+      const ask = (title, opts) => quickPick({ title, input: true, ...(opts || {}) })
+
+      function showDialog(title, body) {
+        closeMenu()
+        const box = el('div', { className: 'qpbox', role: 'dialog' })
+        const overlay = el('div', { className: 'qp' }, box)
+        const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey, true) }
+        const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close() } }
+        box.append(el('div', { className: 'qtitle' }, el('span', { className: 'grow', textContent: title }), ib('close', 'Close', close)), body)
+        overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close() })
+        document.addEventListener('keydown', onKey, true)
+        document.body.append(overlay)
+      }
+
+      // window.confirm() is ignored in Orca's sandboxed panel (it returns false), so ask in the panel.
+      function confirm(text, ok = 'OK') {
+        closeMenu()
+        return new Promise((resolve) => {
+          const box = el('div', { className: 'qpbox', role: 'alertdialog' })
+          const overlay = el('div', { className: 'qp' }, box)
+          const done = (v) => { overlay.remove(); document.removeEventListener('keydown', onKey, true); resolve(v) }
+          const onKey = (e) => {
+            if (e.key === 'Escape') { e.preventDefault(); done(false) }
+            else if (e.key === 'Enter') { e.preventDefault(); done(true) }
+          }
+          const yes = el('button', { className: 'ok', textContent: ok, onclick: () => done(true) })
+          box.append(el('p', { className: 'ask', textContent: text }),
+            el('div', { className: 'btns' }, el('button', { textContent: 'Cancel', onclick: () => done(false) }), yes))
+          overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) done(false) })
+          document.addEventListener('keydown', onKey, true)
+          document.body.append(overlay)
+          yes.focus()
+        })
+      }
+
+      // ---------- pickers ----------
+
+      async function tagsOf(repo) {
+        try {
+          return (await plugin.request('scm.tags', { repo: repo.path })).tags
+        } catch {
+          return []
+        }
+      }
+      const remoteShort = (name) => name.slice(name.indexOf('/') + 1)
+      const branchName = (v) => v.replace(/\s+/g, '-')
+
+      // Branches (and optionally tags) as quick-pick items whose value is the ref name.
+      async function refItems(repo, { local = true, remote = true, tags = false, skipCurrent = false } = {}) {
+        const items = []
+        if (local) for (const b of repo.branches.local) {
+          if (skipCurrent && b.current) continue
+          items.push({ label: b.name, description: b.current ? 'current' : b.upstream ? `→ ${b.upstream}` : '', icon: 'branch', value: b.name })
+        }
+        if (remote) for (const r of repo.branches.remote) items.push({ label: r.name, description: 'remote branch', icon: 'cloud', value: r.name })
+        if (tags) for (const t of await tagsOf(repo)) items.push({ label: t, description: 'tag', icon: 'tag', value: t })
+        return items
+      }
+      async function pickRemote(repo, title, { auto = true } = {}) {
+        if (!repo.remotes.length) { showError('This repository has no remote. Add one under Remote › Add Remote.'); return null }
+        if (auto && repo.remotes.length === 1) return repo.remotes[0]
+        return quickPick({ title, placeholder: 'Pick a remote', items: repo.remotes.map((r) => ({ label: r, icon: 'cloud', value: r })) })
+      }
+      async function pickStash(repo, title) {
+        if (!repo.stashes.length) { showError('There are no stashes in this repository.'); return null }
+        return quickPick({ title, placeholder: 'Pick a stash', items: repo.stashes.map((s) => ({ label: s.message, description: `stash@{${s.index}}`, value: s.index })) })
+      }
+
+      async function checkoutTo(repo) {
+        const items = [
+          { label: 'Create new branch…', icon: 'plus', value: { create: true } },
+          { label: 'Create new branch from…', icon: 'plus', value: { from: true } },
+          ...(await refItems(repo, { tags: true })).map((it) => ({ ...it, value: { ref: it.value } }))
+        ]
+        const pick = await quickPick({ title: `Checkout to (${rel(repo.path)})`, placeholder: 'Select a ref to checkout', items })
+        if (!pick) return
+        if (pick.create) return createBranch(repo)
+        if (pick.from) return createBranch(repo, true)
+        const current = repo.branches.local.find((b) => b.current)
+        if (current && current.name === pick.ref) return
+        // A remote branch whose local twin exists: switch to the local one.
+        const local = repo.branches.remote.some((r) => r.name === pick.ref) && repo.branches.local.find((b) => b.name === remoteShort(pick.ref))
+        run(repo, 'switch', { branch: local ? local.name : pick.ref })
+      }
+      async function createBranch(repo, from) {
+        let base
+        if (from) {
+          base = await quickPick({ title: 'Create branch from', placeholder: 'Select a ref to create the branch from', items: await refItems(repo, { tags: true }) })
+          if (base == null) return
+        }
+        const name = await ask('Branch name', { placeholder: 'Please provide a new branch name', required: true, hint: from ? `From ${base}` : `From ${repo.branch || 'HEAD'}` })
+        if (!name) return
+        run(repo, 'createBranch', { branch: branchName(name), ...(base ? { base } : {}) })
+      }
+      async function deleteBranch(repo) {
+        const name = await quickPick({ title: 'Delete branch', placeholder: 'Select a branch to delete', items: await refItems(repo, { remote: false, skipCurrent: true }) })
+        if (!name) return
+        const error = await run(repo, 'deleteBranch', { branch: name }, true)
+        if (error && /not fully merged/i.test(error)) {
+          if (await confirm(`The branch "${name}" is not fully merged. Delete anyway?`, 'Delete')) run(repo, 'deleteBranch', { branch: name, force: true })
+        } else if (error) showError(error)
+      }
+      async function pickAndRun(repo, action, title, placeholder, opts, confirmText) {
+        const ref = await quickPick({ title, placeholder, items: await refItems(repo, opts) })
+        if (!ref) return
+        if (confirmText && !(await confirm(confirmText(ref)))) return
+        run(repo, action, { branch: ref })
+      }
+      async function addCoauthor(repo) {
+        const who = await ask('Add co-author', { placeholder: 'Name <email@example.com>', required: true, validate: (v) => (/^[^<>]+<[^<>\s]+@[^<>\s]+>$/.test(v) ? null : 'Use the form Name <email@example.com>.') })
+        if (!who) return
+        const msg = (messages.get(repo.path) || '').trimEnd()
+        messages.set(repo.path, `${msg}${/Co-authored-by:/i.test(msg) ? '\n' : '\n\n'}Co-authored-by: ${who}`)
+        render()
+        focusMessage(repo)
+      }
+      async function clone() {
+        if (!data || !data.root) return showError('Open a folder on this computer first.')
+        const url = await ask('Clone from URL', { placeholder: 'https://github.com/owner/repo.git', required: true, validate: (v) => (/\s/.test(v) || v.startsWith('-') ? 'That is not a URL git can use.' : null) })
+        if (!url) return
+        const guess = url.replace(/[/\\]+$/, '').split(/[/\\:]/).pop().replace(/\.git$/, '')
+        const dir = await ask('Folder name', { value: guess, required: true, hint: `Cloned into ${data.workspace.name}`, validate: (v) => (/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v) ? null : 'Use letters, digits, ".", "_" or "-".') })
+        if (!dir) return
+        cloning = true
+        render()
+        try {
+          await plugin.request('scm.clone', { url, dir }, { timeoutMs: 620000 })
+        } catch (e) {
+          showError(e.message || String(e))
+        } finally {
+          cloning = false
+          await refresh(true)
+        }
+      }
+      async function showOutput() {
+        let entries = []
+        try {
+          entries = (await plugin.request('scm.output', {})).entries
+        } catch (e) {
+          return showError(e.message || String(e))
+        }
+        const pre = el('pre')
+        if (!entries.length) pre.textContent = 'No Git commands have run yet.'
+        for (const e of entries) {
+          const time = new Date(e.at).toLocaleTimeString()
+          pre.append(el('span', { className: e.code === 0 ? 'cmd' : 'bad', textContent: `[${time}] ${rel(e.repo)} $ ${e.cmd}${e.code === 0 ? '' : `  (exit ${e.code})`}\n` }))
+          if (e.text) pre.append(`${e.text}\n`)
+          pre.append('\n')
+        }
+        showDialog('Git Output', pre)
+        pre.scrollTop = pre.scrollHeight
+      }
+
+      // ---------- the "..." menu, grouped like VS Code ----------
+
+      function repoMenu(repo) {
+        const noRemote = !repo.remotes.length
+        const onBranch = !!repo.branch && !repo.detached
+        const r = (action, extra) => () => run(repo, action, extra)
+        const sure = (text, fn) => async () => { if (await confirm(text)) fn() }
+        return [
+          { label: 'Pull', run: r('pull'), disabled: noRemote },
+          { label: 'Push', run: r('push'), disabled: noRemote },
+          { label: 'Clone', run: clone },
+          { label: 'Checkout to…', run: () => checkoutTo(repo) },
+          { label: 'Fetch', run: r('fetch'), disabled: noRemote },
+          '-',
+          { label: 'Add Co-authors…', run: () => addCoauthor(repo) },
+          '-',
+          { label: 'Commit', sub: [
+            { label: 'Commit', run: () => commit(repo) },
+            { label: 'Commit Staged', run: () => commit(repo, { mode: 'staged' }) },
+            { label: 'Commit All', run: () => commit(repo, { mode: 'all' }) },
+            { label: 'Undo Last Commit', run: sure('Undo the last commit? Its changes stay staged.', r('undoCommit')), disabled: !repo.oid },
+            { label: 'Abort Rebase', run: r('rebaseAbort'), hidden: repo.state !== 'rebase' },
+            '-',
+            { label: 'Commit Staged (Amend)', run: () => commit(repo, { amend: true, mode: 'staged' }), disabled: !repo.oid },
+            { label: 'Commit All (Amend)', run: () => commit(repo, { amend: true, mode: 'all' }), disabled: !repo.oid },
+            '-',
+            { label: 'Commit & Push', run: () => commit(repo, { then: 'push' }), disabled: noRemote },
+            { label: 'Commit & Sync', run: () => commit(repo, { then: 'sync' }), disabled: noRemote }
+          ] },
+          { label: 'Changes', sub: [
+            { label: 'Stage All Changes', run: r('stage'), disabled: !repo.changes.length && !repo.conflicts.length },
+            { label: 'Unstage All Changes', run: r('unstage'), disabled: !repo.staged.length },
+            { label: 'Discard All Changes', run: sure(`Discard ALL ${repo.changes.length} unstaged changes, deleting untracked files? This can't be undone.`, r('discardAll')), disabled: !repo.changes.length }
+          ] },
+          { label: 'Pull, Push', sub: [
+            { label: 'Sync', run: r('sync'), disabled: noRemote },
+            '-',
+            { label: 'Pull', run: r('pull'), disabled: noRemote },
+            { label: 'Pull (Rebase)', run: r('pullRebase'), disabled: noRemote },
+            { label: 'Pull from…', run: () => pickAndRun(repo, 'pullFrom', 'Pull from', 'Pick a branch to pull from', { local: false }), disabled: noRemote },
+            '-',
+            { label: 'Push', run: r('push'), disabled: noRemote },
+            { label: 'Push to…', run: async () => { const remote = await pickRemote(repo, 'Push to', { auto: false }); if (remote) run(repo, 'pushTo', { remote }) }, disabled: noRemote || !onBranch },
+            { label: 'Push (Force)', run: sure(`Force push ${repo.branch}? Commits on the remote that you don't have are lost (--force-with-lease).`, r('pushForce')), disabled: noRemote || !onBranch },
+            '-',
+            { label: 'Fetch', run: r('fetch'), disabled: noRemote },
+            { label: 'Fetch (Prune)', run: r('fetchPrune'), disabled: noRemote },
+            { label: 'Fetch From All Remotes', run: r('fetchAll'), disabled: noRemote }
+          ] },
+          { label: 'Branch', sub: [
+            { label: 'Merge…', run: () => pickAndRun(repo, 'merge', `Merge into ${repo.branch || 'HEAD'}`, 'Select a branch or tag to merge from', { skipCurrent: true, tags: true }) },
+            { label: 'Rebase Branch…', run: () => pickAndRun(repo, 'rebase', `Rebase ${repo.branch || 'HEAD'} onto`, 'Select a branch to rebase onto', { skipCurrent: true }) },
+            '-',
+            { label: 'Create Branch…', run: () => createBranch(repo) },
+            { label: 'Create Branch From…', run: () => createBranch(repo, true) },
+            '-',
+            { label: 'Rename Branch…', run: async () => { const n = await ask('Rename branch', { value: repo.branch || '', required: true }); if (n && n !== repo.branch) run(repo, 'renameBranch', { branch: branchName(n) }) }, disabled: !onBranch },
+            { label: 'Delete Branch…', run: () => deleteBranch(repo) },
+            { label: 'Delete Remote Branch…', run: () => pickAndRun(repo, 'deleteRemoteBranch', 'Delete remote branch', 'Select a remote branch to delete', { local: false }, (b) => `Delete ${b} on the remote? This can't be undone.`), disabled: noRemote },
+            '-',
+            { label: 'Publish Branch…', run: async () => { const remote = await pickRemote(repo, `Publish ${repo.branch} to`); if (remote) run(repo, 'publish', { remote }) }, disabled: noRemote || !onBranch }
+          ] },
+          { label: 'Remote', sub: [
+            { label: 'Add Remote…', run: async () => {
+              const url = await ask('Add remote', { placeholder: 'Provide repository URL', required: true })
+              if (!url) return
+              const name = await ask('Remote name', { value: repo.remotes.includes('origin') ? '' : 'origin', placeholder: 'Please provide a remote name', required: true, validate: (v) => (/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v) ? null : 'Use letters, digits, ".", "_" or "-".') })
+              if (name) run(repo, 'addRemote', { name, url })
+            } },
+            { label: 'Remove Remote…', run: async () => { const name = await pickRemote(repo, 'Remove remote', { auto: false }); if (name && await confirm(`Remove remote "${name}"?`)) run(repo, 'removeRemote', { name }) }, disabled: noRemote }
+          ] },
+          { label: 'Stash', sub: [
+            { label: 'Stash', run: () => stash(repo, 'tracked') },
+            { label: 'Stash (Include Untracked)', run: () => stash(repo, 'untracked') },
+            { label: 'Stash Staged', run: () => stash(repo, 'staged'), disabled: !repo.staged.length },
+            '-',
+            { label: 'Apply Latest Stash', run: r('stashApply', { index: 0 }), disabled: !repo.stashes.length },
+            { label: 'Apply Stash…', run: async () => { const i = await pickStash(repo, 'Apply stash'); if (i != null) run(repo, 'stashApply', { index: i }) }, disabled: !repo.stashes.length },
+            '-',
+            { label: 'Pop Latest Stash', run: r('stashPop', { index: 0 }), disabled: !repo.stashes.length },
+            { label: 'Pop Stash…', run: async () => { const i = await pickStash(repo, 'Pop stash'); if (i != null) run(repo, 'stashPop', { index: i }) }, disabled: !repo.stashes.length },
+            '-',
+            { label: 'Drop Stash…', run: async () => { const i = await pickStash(repo, 'Drop stash'); if (i != null && await confirm(`Drop stash@{${i}}? This can't be undone.`)) run(repo, 'stashDrop', { index: i }) }, disabled: !repo.stashes.length },
+            { label: 'Drop All Stashes…', run: sure(`Drop all ${repo.stashes.length} stashes? This can't be undone.`, r('stashClear')), disabled: !repo.stashes.length }
+          ] },
+          { label: 'Tags', sub: [
+            { label: 'Create Tag…', run: async () => {
+              const name = await ask('Create tag', { placeholder: 'Tag name', required: true, hint: `On ${repo.branch || repo.oid || 'HEAD'}` })
+              if (!name) return
+              const message = await ask('Tag message', { placeholder: 'Message for an annotated tag (leave empty for a lightweight tag)' })
+              if (message != null) run(repo, 'createTag', { name: branchName(name), message })
+            }, disabled: !repo.oid },
+            { label: 'Delete Tag…', run: async () => {
+              const tags = await tagsOf(repo)
+              if (!tags.length) return showError('This repository has no tags.')
+              const name = await quickPick({ title: 'Delete tag', placeholder: 'Select a tag to delete', items: tags.map((t) => ({ label: t, icon: 'tag', value: t })) })
+              if (name) run(repo, 'deleteTag', { name })
+            } },
+            { label: 'Delete Remote Tag…', run: async () => {
+              const remote = await pickRemote(repo, 'Delete tag on')
+              if (!remote) return
+              const tags = await tagsOf(repo)
+              if (!tags.length) return showError('This repository has no local tags. Fetch first if the tag only exists on the remote.')
+              const name = await quickPick({ title: `Delete tag on ${remote}`, placeholder: 'Select a tag to delete on the remote', items: tags.map((t) => ({ label: t, icon: 'tag', value: t })) })
+              if (name && await confirm(`Delete tag ${name} on ${remote}?`)) run(repo, 'deleteRemoteTag', { remote, name })
+            }, disabled: noRemote },
+            '-',
+            { label: 'Push Tags', run: async () => { const remote = await pickRemote(repo, 'Push tags to'); if (remote) run(repo, 'pushTags', { remote }) }, disabled: noRemote }
+          ] },
+          '-',
+          { label: history.has(repo.path) ? 'Hide Commit History' : 'Show Commit History', run: () => { history.has(repo.path) ? history.delete(repo.path) : history.add(repo.path); closed.delete(repo.path); render() } },
+          { label: 'Show Git Output', run: showOutput }
+        ]
+      }
+      async function stash(repo, mode) {
+        if (!repo.staged.length && !repo.changes.length) return showError('There are no changes to stash.')
+        const message = await ask('Stash message', { placeholder: 'Optional message' })
+        if (message != null) run(repo, 'stash', { mode, message })
+      }
+
+      // ---------- rendering ----------
+
+      async function toggleDiff(repo, f, staged, slot) {
+        const key = `${repo.path}|${staged}|${f.path}`
+        if (diffs.has(key)) { diffs.delete(key); slot.replaceChildren(); return }
+        try {
+          const { text } = await plugin.request('scm.diff', { repo: repo.path, path: f.path, staged, untracked: !!f.untracked })
+          diffs.set(key, text || '(no textual changes)')
+          slot.replaceChildren(diffView(diffs.get(key)))
+        } catch (e) {
+          showError(e.message || String(e))
+        }
+      }
+      function diffView(text) {
+        const pre = el('pre', { className: 'diff' })
+        for (const line of text.split('\n')) {
+          const cls = line.startsWith('@@') ? 'hunk' : line.startsWith('+') && !line.startsWith('+++') ? 'add' : line.startsWith('-') && !line.startsWith('---') ? 'del-l' : ''
+          pre.append(el('span', { className: cls, textContent: line + '\n' }))
+        }
+        return pre
+      }
+
+      function fileGroup(repo, title, files, kind) {
+        if (!files.length) return null
+        const staged = kind === 'staged'
+        const acts = el('span', { className: 'acts' })
+        if (kind === 'conflicts') {
+          acts.append(ib('plus', 'Stage All Merge Changes (mark resolved)', () => run(repo, 'stage', { paths: files.map((f) => f.path) })))
+        } else if (staged) {
+          acts.append(ib('minus', 'Unstage All Changes', () => run(repo, 'unstage')))
+        } else {
+          acts.append(
+            ib('discard', 'Discard All Changes', async () => await confirm(`Discard ALL ${files.length} changes, deleting untracked files? This can't be undone.`, 'Discard All') && run(repo, 'discardAll')),
+            ib('plus', 'Stage All Changes', () => run(repo, 'stage'))
+          )
+        }
+        const head = el('div', { className: 'group' }, el('span', { className: 'grow', textContent: title }), acts, el('span', { className: 'badge', textContent: String(files.length) }))
+        const list = el('ul')
+        for (const f of files) {
+          const slash = f.path.lastIndexOf('/')
+          const name = el('span', { className: 'fname', title: `${f.orig ? `${f.orig} → ` : ''}${f.path} • click for diff`, tabIndex: 0 },
+            f.path.slice(slash + 1), slash > 0 ? el('span', { className: 'dir', textContent: f.path.slice(0, slash) }) : null)
+          const slot = el('div')
+          const key = `${repo.path}|${staged}|${f.path}`
+          if (diffs.has(key)) slot.append(diffView(diffs.get(key)))
+          name.addEventListener('click', () => toggleDiff(repo, f, staged, slot))
+          name.addEventListener('keydown', (e) => { if (e.key === 'Enter') toggleDiff(repo, f, staged, slot) })
+          const fa = el('span', { className: 'acts' })
+          if (staged) fa.append(ib('minus', 'Unstage Changes', () => run(repo, 'unstage', { paths: [f.path] })))
+          else {
+            if (kind !== 'conflicts') {
+              fa.append(ib('discard', 'Discard Changes', async () => {
+                const what = f.untracked ? `Delete the untracked file "${f.path}"?` : `Discard your changes in "${f.path}"?`
+                if (await confirm(`${what} This can't be undone.`, f.untracked ? 'Delete File' : 'Discard')) run(repo, 'discard', f.untracked ? { untracked: [f.path] } : { paths: [f.path] })
+              }))
+            }
+            fa.append(ib('plus', kind === 'conflicts' ? 'Stage (mark resolved)' : 'Stage Changes', () => run(repo, 'stage', { paths: [f.path] })))
+          }
+          const stLabel = { M: 'Modified', A: 'Added', D: 'Deleted', R: 'Renamed', C: 'Copied', U: 'Untracked', T: 'Type changed', '!': 'Conflict' }[f.status] || f.status
+          list.append(el('li', { className: `file${f.status === 'D' ? ' del' : ''}` }, name, fa, el('span', { className: `st ${f.status}`, textContent: f.status, title: stLabel })), slot)
+        }
+        return el('div', {}, head, list)
+      }
+
+      async function loadLog(repo) {
+        if (loadingLogs.has(repo.path)) return
+        loadingLogs.add(repo.path)
+        try {
+          logs.set(repo.path, (await plugin.request('scm.log', { repo: repo.path, limit: 50 })).commits)
+        } catch (e) {
+          logs.set(repo.path, []) // don't retry in a loop
+          showError(e.message || String(e))
+        } finally {
+          loadingLogs.delete(repo.path)
+          render()
+        }
+      }
+      function historyView(repo) {
+        const head = el('div', { className: 'group' }, el('span', { className: 'grow', textContent: 'Commits' }),
+          el('span', { className: 'acts' }, ib('discard', 'Undo Last Commit', async () => await confirm('Undo the last commit? Its changes stay staged.') && run(repo, 'undoCommit'))),
+          ib('close', 'Hide Commit History', () => { history.delete(repo.path); render() }))
+        const commits = logs.get(repo.path)
+        if (!commits) {
+          loadLog(repo)
+          return el('div', {}, head, el('div', { className: 'note', textContent: 'Loading…' }))
+        }
+        const list = el('ul')
+        for (const c of commits) {
+          const li = el('li', { className: 'commit', title: `${c.hash} ${c.subject}\n${c.author}, ${c.when}${c.refs ? `\n${c.refs}` : ''}` },
+            el('span', { className: 'h', textContent: c.hash }),
+            el('span', { className: 's' }, c.subject, c.refs ? el('span', { className: 'tag', textContent: c.refs.replace(/^HEAD -> /, '') }) : null),
+            el('span', { className: 'm', textContent: c.when }))
+          list.append(li)
+        }
+        if (!commits.length) list.append(el('li', { className: 'note', textContent: 'No commits yet.' }))
+        return el('div', {}, head, list)
+      }
+
+      function repoView(repo) {
+        const busy = busyRepos.has(repo.path)
+        const details = el('details', { className: 'repo', open: !closed.has(repo.path) })
+        details.dataset.repo = repo.path
+        details.addEventListener('toggle', () => { details.open ? closed.delete(repo.path) : closed.add(repo.path) })
+        const name = el('span', { className: 'rname', textContent: rel(repo.path), title: repo.path })
+        if (repo.error) {
+          details.append(el('summary', { className: 'rhead' }, icon('chevron', 'chev'), icon('repo'), name),
+            el('div', { className: 'body' }, el('div', { className: 'note', textContent: repo.error })))
+          return details
+        }
+
+        const branchLabel = repo.detached ? `${repo.oid || 'HEAD'}` : repo.branch || 'HEAD'
+        const suffix = repo.state === 'merge' ? ' (Merging)' : repo.state === 'rebase' ? ' (Rebasing)' : ''
+        const branchBtn = ib('branch', `${repo.detached ? 'Detached HEAD' : repo.branch}${suffix} • Checkout to…`, () => checkoutTo(repo), branchLabel + suffix, 'branch')
+        const tools = el('span', { className: 'tools' })
+        const canSync = repo.remotes.length && !repo.detached
+        if (canSync && !repo.upstream) {
+          tools.append(ib('publish', `Publish Branch ${repo.branch}`, async () => { const remote = await pickRemote(repo, `Publish ${repo.branch} to`); if (remote) run(repo, 'publish', { remote }) }, null, busy ? 'spin' : ''))
+        } else if (canSync) {
+          const counts = repo.behind || repo.ahead ? `${repo.behind}↓ ${repo.ahead}↑` : null
+          tools.append(ib('sync', `Synchronize Changes${counts ? ` (pull ${repo.behind}, push ${repo.ahead})` : ''}`, () => run(repo, 'sync'), counts, busy ? 'spin' : ''))
+        } else if (busy) tools.append(ib('sync', 'Working…', () => {}, null, 'spin'))
+        tools.append(
+          ib('check', 'Commit', () => commit(repo)),
+          ib('refresh', 'Refresh', () => refresh(true)),
+          ib('more', 'More Actions…', (b) => openMenu(b, repoMenu(repo)))
+        )
+        const total = repo.staged.length + repo.changes.length + repo.conflicts.length
+        details.append(el('summary', { className: 'rhead' },
+          icon('chevron', 'chev'), icon('repo'), name, branchBtn, el('span', { className: 'grow' }),
+          total && closed.has(repo.path) ? el('span', { className: 'badge', textContent: String(total) }) : null, tools))
+
+        const body = el('div', { className: 'body' })
+        details.append(body)
+
+        if (repo.state === 'merge') {
+          body.append(el('div', { className: 'banner' },
+            el('span', { className: 'grow', textContent: repo.conflicts.length ? 'Merging. Resolve the conflicts, stage them, then commit.' : 'Merging. Commit to finish the merge.' }),
+            el('button', { textContent: 'Abort Merge', onclick: async () => await confirm('Abort the merge?') && run(repo, 'mergeAbort') })))
+        } else if (repo.state === 'rebase') {
+          body.append(el('div', { className: 'banner' },
+            el('span', { className: 'grow', textContent: repo.conflicts.length ? 'Rebasing. Resolve the conflicts and stage them, then continue.' : 'Rebasing. Continue when you are ready.' }),
+            el('button', { textContent: 'Continue', onclick: () => run(repo, 'rebaseContinue') }),
+            el('button', { textContent: 'Abort', onclick: async () => await confirm('Abort the rebase?') && run(repo, 'rebaseAbort') })))
+        }
+
+        const box = el('textarea', { placeholder: `Message (⌘Enter to commit on "${branchLabel}")`, value: messages.get(repo.path) || '', rows: 1 })
+        const grow = () => { box.style.height = 'auto'; box.style.height = `${Math.min(200, Math.max(30, box.scrollHeight + 2))}px` }
+        box.addEventListener('input', () => { messages.set(repo.path, box.value); grow() })
+        box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); commit(repo) } })
+        requestAnimationFrame(grow)
+        const mainBtn = el('button', { className: 'main', type: 'button', title: 'Commit' }, icon('check'), repo.state === 'merge' ? 'Commit Merge' : 'Commit')
+        mainBtn.addEventListener('click', () => commit(repo))
+        const moreBtn = el('button', { className: 'more', type: 'button', title: 'More commit actions' }, icon('chevron'))
+        moreBtn.addEventListener('click', () => openMenu(moreBtn, [
+          { label: 'Commit', run: () => commit(repo) },
+          { label: 'Commit (Amend)', run: () => commit(repo, { amend: true }), disabled: !repo.oid },
+          { label: 'Commit & Push', run: () => commit(repo, { then: 'push' }), disabled: !repo.remotes.length },
+          { label: 'Commit & Sync', run: () => commit(repo, { then: 'sync' }), disabled: !repo.remotes.length }
+        ]))
+        body.append(box, el('div', { className: 'commitrow' }, mainBtn, moreBtn))
+
+        body.append(
+          fileGroup(repo, 'Merge Changes', repo.conflicts, 'conflicts') || '',
+          fileGroup(repo, 'Staged Changes', repo.staged, 'staged') || '',
+          fileGroup(repo, 'Changes', repo.changes, 'changes') || ''
+        )
+        if (!total) body.append(el('div', { className: 'note', textContent: 'No changes.' }))
+        if (history.has(repo.path)) body.append(historyView(repo))
+        if (busy) details.querySelectorAll('button, textarea').forEach((b) => { b.disabled = true })
+        return details
+      }
+
+      function render() {
+        const ws = data && data.workspace
+        const where = $('where')
+        if (!data) where.textContent = 'Loading…'
+        else if (!ws) where.textContent = 'No workspace is focused. Open a folder or repository in Orca.'
+        else if (ws.remote) where.textContent = `${ws.name} is on a remote host; this panel only works on this computer.`
+        else where.replaceChildren(el('b', { textContent: ws.name }), ` · ${data.repos.length} ${data.repos.length === 1 ? 'repository' : 'repositories'}${data.truncated ? ' (first 50)' : ''}${cloning ? ' · cloning…' : ''}`)
+        const local = ws && !ws.remote
+        $('topTools').replaceChildren(
+          local ? ib('clone', 'Clone Repository…', clone, null, cloning ? 'spin' : '') : '',
+          ib('collapse', 'Collapse All Repositories', () => { for (const r of (data && data.repos) || []) closed.add(r.path); render() }),
+          ib('refresh', 'Refresh', () => { $('error').hidden = true; refresh(true) })
+        )
+
+        // Keep the caret in a commit box across re-renders.
+        const active = document.activeElement
+        const focusRepo = active && active.tagName === 'TEXTAREA' ? active.closest('details.repo').dataset.repo : null
+        const caret = focusRepo ? [active.selectionStart, active.selectionEnd] : null
+
+        const list = $('repos')
+        if (data && local && !data.repos.length) {
+          list.replaceChildren(el('div', { className: 'note', textContent: 'No Git repositories found here. Clone one with the download button, or raise "Repository scan depth" in the plugin settings if they sit deeper.' }))
+        } else {
+          list.replaceChildren(...((data && data.repos) || []).map(repoView))
+        }
+        if (focusRepo) {
+          const box = [...list.querySelectorAll('details.repo')].find((d) => d.dataset.repo === focusRepo)
+          const ta = box && box.querySelector('textarea')
+          if (ta && !ta.disabled) { ta.focus(); ta.setSelectionRange(caret[0], caret[1]) }
+        }
+      }
+
+      let loading = false
+      async function refresh(force) {
+        if (loading) return
+        loading = true
+        try {
+          const next = await plugin.request('scm.status', {}, { timeoutMs: 60000 })
+          const json = JSON.stringify(next)
+          if (!force && json === lastJson) return
+          if (json !== lastJson) { diffs.clear(); logs.clear() }
+          lastJson = json
+          data = next
+          render()
+        } catch (e) {
+          showError(`The worker didn't answer: ${e.message || e}`)
+        } finally {
+          loading = false
+        }
+      }
+
+      render()
+      // Agents change files in the background: re-check every few seconds while visible.
+      setInterval(() => { if (!document.hidden && !busyRepos.size && !menuEl && !document.querySelector('.qp')) refresh(false) }, 5000)
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(false) })
+
+      let lastWs
+      let started = false
+      window.orca.on('workspace.changed', ({ context }) => {
+        const key = context ? `${context.workspaceId || ''}|${context.displayName}|${context.branch}` : ''
+        if (key === lastWs) return
+        lastWs = key
+        started = true
+        refresh(true)
+      })
+      setTimeout(() => { if (!started) { started = true; refresh(true) } }, 1500)
+    </script>
+  </body>
+</html>
