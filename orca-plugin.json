@@ -27,6 +27,13 @@
         "description": "How many folder levels below the opened folder to look for Git repositories (0-8). node_modules, build folders and hidden folders are skipped.",
         "type": "number",
         "default": 3
+      },
+      {
+        "key": "autoFetchMinutes",
+        "title": "Auto fetch (minutes)",
+        "description": "Fetch every repository that has a remote this often while the panel is open, so incoming commits show up. 0 turns it off.",
+        "type": "number",
+        "default": 0
       }
     ]
   },

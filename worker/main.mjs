@@ -275,7 +275,7 @@ export default function activate(orca) {
       root = workspaceId = null
       return { workspace, repos: [] }
     }
-    const { scanDepth = 3 } = await readSettings()
+    const { scanDepth = 3, autoFetchMinutes = 0 } = await readSettings()
     const depth = Math.max(0, Math.min(8, Number(scanDepth) || 0))
     root = await realpath(workspace.path).catch(() => workspace.path)
     workspaceId = workspace.id ?? null
@@ -283,8 +283,26 @@ export default function activate(orca) {
     knownRepos = new Set(found)
     const skipped = new Set(Array.isArray(skip) ? skip : [])
     const repos = await Promise.all(found.map((r) => (skipped.has(r) ? { path: r, stale: true } : repoStatus(r))))
+    autoFetch(repos, Number(autoFetchMinutes) || 0)
     return { workspace, root, repos, truncated: found.length >= MAX_REPOS }
   })
+
+  // Opt-in (setting "autoFetchMinutes"): fetch repositories that have a remote in the background, at
+  // most once per interval each, while the panel polls. The next poll shows the new behind counts.
+  const lastFetch = new Map()
+  function autoFetch(repos, minutes) {
+    if (!(minutes > 0)) return
+    const due = Date.now() - Math.max(1, Math.min(1440, minutes)) * 60_000
+    for (const r of repos) {
+      if (r.stale || r.error || !r.remotes?.length || busy.has(r.path) || (lastFetch.get(r.path) ?? 0) > due) continue
+      lastFetch.set(r.path, Date.now())
+      busy.add(r.path)
+      const args = ['fetch', '--all', '--prune', '--quiet']
+      git(r.path, args, { timeoutMs: NET })
+        .then((res) => record(r.path, args, res), () => {})
+        .finally(() => busy.delete(r.path))
+    }
+  }
 
   function checkRepo(repo) {
     if (typeof repo !== 'string' || !knownRepos.has(repo)) throw fail('invalid_params', 'Unknown repository. Press Refresh.')
